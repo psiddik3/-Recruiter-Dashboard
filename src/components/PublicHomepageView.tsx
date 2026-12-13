@@ -55,7 +55,7 @@ export default function PublicHomepageView({ jobs, teamRecruiters, companyName, 
       return Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
     }
     const created = job.createdAt ? new Date(job.createdAt) : new Date();
-    const duration = job.durationDays || 15;
+    const duration = job.durationDays || 30;
     const expiry = new Date(created.getTime() + duration * 24 * 60 * 60 * 1000);
     const diffMs = expiry.getTime() - new Date().getTime();
     return Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
@@ -73,8 +73,10 @@ export default function PublicHomepageView({ jobs, teamRecruiters, companyName, 
       window.open(target, "_blank", "noopener,noreferrer");
       return;
     }
-    const targetRecruiter = customRecruiterId || recruiterId;
-    const targetUrl = `/apply?jobId=${jobId}${targetRecruiter ? `&recruiterId=${targetRecruiter}` : ""}`;
+    const resolvedOwnerRecId = job ? (job.recruiterId || teamRecruiters.find(tr => tr.name.trim().toLowerCase() === (job.postedBy || "").trim().toLowerCase())?.id) : undefined;
+    const targetRecruiter = resolvedOwnerRecId || customRecruiterId || recruiterId;
+    const targetJobId = job ? job.id : jobId;
+    const targetUrl = `/apply?jobId=${targetJobId}${targetRecruiter ? `&recruiterId=${targetRecruiter}` : ""}`;
     window.history.pushState({}, "", targetUrl);
     window.dispatchEvent(new PopStateEvent("popstate"));
   };

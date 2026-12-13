@@ -27,10 +27,46 @@ const STOP_WORDS = new Set([
   "yourselves"
 ]);
 
+function normalizeTextForMatching(text: string): string {
+  if (!text) return "";
+  let out = text.toLowerCase();
+
+  // Normalize number words & months -> years (e.g., "12 months" -> "1 year", "one year" -> "1 year")
+  const numWords: Record<string, string> = {
+    one: "1", two: "2", three: "3", four: "4", five: "5",
+    six: "6", seven: "7", eight: "8", nine: "9", ten: "10", twelve: "12"
+  };
+  out = out.replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|twelve)\b/g, (m) => numWords[m] || m);
+  out = out.replace(/\b(\d+)\s*months?\b/g, (_, nStr) => {
+    const n = parseInt(nStr, 10);
+    if (n >= 12 && n % 12 === 0) {
+      const yrs = n / 12;
+      return `${yrs} ${yrs === 1 ? "year" : "years"}`;
+    }
+    return `${n} months`;
+  });
+
+  // Expand common tech & role synonyms so "java full stack" matches "java", "reactjs" matches "react", etc.
+  const synonyms: Array<[RegExp, string]> = [
+    [/\b(java\s+full\s+stack|full\s+stack\s+java|j2ee|spring\s*boot)\b/g, "java $1"],
+    [/\b(react\.?js|reactjs)\b/g, "react"],
+    [/\b(node\.?js|nodejs)\b/g, "node"],
+    [/\b(next\.?js|nextjs)\b/g, "nextjs next"],
+    [/\bjavascript\b/g, "javascript js"],
+    [/\btypescript\b/g, "typescript ts"],
+    [/\bamazon\s+web\s+services\b/g, "aws"],
+    [/\b(postgres|postgresql|mysql)\b/g, "sql $1"],
+    [/\b(ui\/ux|ui\s*&\s*ux)\b/g, "ui ux"],
+  ];
+  for (const [re, rep] of synonyms) {
+    out = out.replace(re, rep);
+  }
+  return out;
+}
+
 function getWordVector(text: string): Map<string, number> {
   const vector = new Map<string, number>();
-  const words = text
-    .toLowerCase()
+  const words = normalizeTextForMatching(text)
     .replace(/[^\w\s\-\+\#\.]/g, " ") // Keep technical symbols like C#, C++, .NET
     .split(/\s+/);
   
@@ -125,7 +161,7 @@ Professional Experience:
   console.log("--- Candidate Resume Text ---");
   console.log(resumeText);
 
-  const resumeLower = resumeText.toLowerCase();
+  const resumeLower = normalizeTextForMatching(resumeText);
   const jobTitleLower = (job.title || "").toLowerCase();
   const jobSkills = job.skills || [];
 

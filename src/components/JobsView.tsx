@@ -5,9 +5,16 @@ import {
   ArrowUp, ArrowDown, Plus, X, Check, Image as ImageIcon,
   Copy, Globe, Linkedin, MessageCircle, ExternalLink,
   ChevronDown, ChevronUp, Cpu, Brain, Laptop, Layers,
-  Maximize2, Minimize2, AlertCircle, Clock, RotateCcw, RefreshCw, CheckCircle2 } from "lucide-react";
+  Maximize2, Minimize2, AlertCircle, Clock, RotateCcw, RefreshCw, CheckCircle2,
+  Eye, Users } from "lucide-react";
 import { Job, Candidate } from "../types";
+import { sanitizeHtml } from "../lib/formatUtils";
 import { portalDb } from "../lib/firebase";
+import {
+  DEFAULT_PRIMARY_RECRUITER_ID,
+  isValidSixDigitRecruiterId,
+  generateUniqueSixDigitJobId
+} from "../lib/recruiterId";
 
 interface JobsViewProps {
   jobs: Job[];
@@ -24,6 +31,7 @@ interface JobsViewProps {
   setLogoPosition: (pos: "header" | "dashboard" | "cards") => void;
   recruiterCompany?: string;
   recruiterName?: string;
+  recruiterId?: string;
 }
 
 const PRESET_LOGOS = [
@@ -101,6 +109,48 @@ export const formatSentenceCapitalization = (text: string): string => {
   return text.replace(/(^[a-z]|[\.\?\!\n]\s*[a-z])/g, match => match.toUpperCase());
 };
 
+
+export const normalizeDescriptionLineSpaces = (content: string): string => {
+  if (!content) return "";
+  let res = content;
+  res = res.replace(/(<br\s*\/?>\s*){3,}/gi, "<br><br>");
+  res = res.replace(/(<(p|div)>\s*(<br\s*\/?>|&nbsp;|\s)*<\/\2>\s*){2,}/gi, "<p><br></p>");
+  res = res.replace(/\n{3,}/g, "\n\n");
+  return res;
+};
+
+
+export const getAccurateViews = (jobId: number, baseViews: number = 0): number => {
+  try {
+    // One-time reset: start all view counts from zero
+    if (!localStorage.getItem("recruit_crm_views_reset_v2")) {
+      localStorage.setItem("recruit_crm_job_views_map", "{}");
+      localStorage.setItem("recruit_crm_views_reset_v2", "true");
+    }
+    const map = JSON.parse(localStorage.getItem("recruit_crm_job_views_map") || "{}");
+    if (map[jobId] !== undefined) return map[jobId];
+  } catch (e) {}
+  return 0;
+};
+
+export const formatExactDateTime = (dateStr?: string): string => {
+  if (!dateStr) return "Just now";
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return dateStr;
+  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) + " at " + d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true });
+};
+
+export const cleanFontStyles = (html: string): string => {
+  if (!html) return "";
+  return html
+    .replace(/<font[^>]*>/gi, "")
+    .replace(/<\/font>/gi, "")
+    .replace(/\s*face="[^"]*"/gi, "")
+    .replace(/\s*face='[^']*'/gi, "")
+    .replace(/font-family\s*:\s*[^;"]+;?/gi, "")
+    .replace(/font\s*:\s*[^;"]+;?/gi, "");
+};
+
 export default function JobsView({ 
   jobs, 
   candidates = [],
@@ -115,12 +165,15 @@ export default function JobsView({
   logoPosition,
   setLogoPosition,
   recruiterCompany,
-  recruiterName
+  recruiterName,
+  recruiterId
 }: JobsViewProps) {
   const [showModal, setShowModal] = useState(false);
+  const [previewingJob, setPreviewingJob] = useState<Job | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [cardSize, setCardSize] = useState<"compact" | "cozy" | "spacious">("cozy");
   const [copiedJobId, setCopiedJobId] = useState<number | null>(null);
+  const [jobSort, setJobSort] = useState<"newest" | "oldest">("newest");
 
   // Batch Selection & Deletion States
   const [isSelectionMode, setIsSelectionMode] = useState(false);
@@ -146,7 +199,7 @@ export default function JobsView({
   const [customSalaryText, setCustomSalaryText] = useState("");
   const [externalApplyUrl, setExternalApplyUrl] = useState("");
   const [experience, setExperience] = useState("Fresher");
-  const [skillsString, setSkillsString] = useState("React, Node.js, TypeScript, Tailwind CSS");
+  const [skillsString, setSkillsString] = useState("");
 
   useEffect(() => {
     if (recruiterCompany) {
@@ -160,7 +213,7 @@ export default function JobsView({
       return Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
     }
     const created = job.createdAt ? new Date(job.createdAt) : new Date();
-    const duration = job.durationDays || 15;
+    const duration = job.durationDays || 30;
     const expiry = new Date(created.getTime() + duration * 24 * 60 * 60 * 1000);
     const diffMs = expiry.getTime() - new Date().getTime();
     return Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
@@ -168,25 +221,26 @@ export default function JobsView({
 
   const handleRepostJob = (jobId: number, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + 15 * 24 * 60 * 60 * 1000).toISOString();
-    const createdAt = now.toISOString();
     const targetJob = jobs.find(j => j.id === jobId);
+    const duration = targetJob?.durationDays || 30;
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + duration * 24 * 60 * 60 * 1000).toISOString();
+    const createdAt = now.toISOString();
     const updatedJobs = jobs.map(j => {
       if (j.id === jobId) {
         return {
           ...j,
           status: "active" as const,
-          createdAt: createdAt.slice(0, 10),
+          createdAt,
           expiresAt,
-          durationDays: 15
+          durationDays: duration
         };
       }
       return j;
     });
     onUpdateJobs(updatedJobs);
     if (targetJob?.firebaseId) {
-      portalDb.updateJob(targetJob.firebaseId, { status: "approved", expiresAt, createdAt }).catch(err => console.warn("Failed updating portal job:", err));
+      portalDb.updateJob(targetJob.firebaseId, { status: "approved", expiresAt, createdAt, durationDays: duration }).catch(err => console.warn("Failed updating portal job:", err));
     }
   };
 
@@ -252,7 +306,7 @@ export default function JobsView({
         setCustomDurationDays(dStr);
       }
     } else {
-      setDurationDays("15");
+      setDurationDays("30");
       setIsCustomDuration(false);
       setCustomDurationDays("15");
     }
@@ -286,8 +340,8 @@ export default function JobsView({
   };
 
   const [description, setDescription] = useState("");
-  const [benefits, setBenefits] = useState("Health insurance, Unlimited PTO, Work stipend");
-  const [durationDays, setDurationDays] = useState("15");
+  const [benefits, setBenefits] = useState("");
+  const [durationDays, setDurationDays] = useState("30");
   const [isCustomDuration, setIsCustomDuration] = useState(false);
   const [customDurationDays, setCustomDurationDays] = useState("7");
   const [deadline, setDeadline] = useState("");
@@ -311,6 +365,41 @@ export default function JobsView({
     "Are you authorized to work in this location without sponsorship?"
   ]);
   const [newQuestion, setNewQuestion] = useState("");
+  const [newQuestionType, setNewQuestionType] = useState<"yesno" | "custom">("yesno");
+  const [editingQIdx, setEditingQIdx] = useState<number | null>(null);
+  const [editingQText, setEditingQText] = useState("");
+  const [editingQType, setEditingQType] = useState<"yesno" | "custom">("yesno");
+  const [savedScreeningQuestions, setSavedScreeningQuestions] = useState<string[]>(() => {
+    try {
+      const s = localStorage.getItem("recruit_crm_saved_screening_questions_v1");
+      return s ? JSON.parse(s) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const PRESET_SCREENING_QUESTIONS = [
+    "Are you an immediate joiner? [Yes/No]",
+    "Are you currently serving your notice period? [Yes/No]",
+    "What is your current notice period (in days)? [Custom Answer]",
+    "How much salary (CTC) are you expecting? [Custom Answer]",
+    "What is your current CTC? [Custom Answer]",
+    "Where are you located presently (City)? [Custom Answer]",
+    "Are you comfortable relocating or working from office? [Yes/No]",
+    "How many years of relevant experience do you have? [Custom Answer]",
+    "Are you comfortable with the job shift / timings? [Yes/No]",
+    "Do you hold a valid degree / required certification for this role? [Yes/No]",
+  ];
+
+  const handleSaveQuestionToBank = (qText: string) => {
+    const clean = qText.trim();
+    if (!clean || savedScreeningQuestions.includes(clean)) return;
+    const updated = [clean, ...savedScreeningQuestions];
+    setSavedScreeningQuestions(updated);
+    try {
+      localStorage.setItem("recruit_crm_saved_screening_questions_v1", JSON.stringify(updated));
+    } catch {}
+  };
 
   // AI tech logo tags state
 
@@ -347,7 +436,9 @@ export default function JobsView({
 
   const handleAddQuestion = () => {
     if (newQuestion.trim()) {
-      setScreeningQuestions([...screeningQuestions, newQuestion.trim()]);
+      const tag = newQuestionType === "yesno" ? "[Yes/No]" : "[Custom Answer]";
+      const formatted = newQuestion.trim().includes("[") ? newQuestion.trim() : `${newQuestion.trim()} ${tag}`;
+      setScreeningQuestions([...screeningQuestions, formatted]);
       setNewQuestion("");
     }
   };
@@ -355,11 +446,65 @@ export default function JobsView({
   const formatSelectionBold = () => {
     document.execCommand("bold", false);
     if (descEditorRef.current) {
-      setDescription(descEditorRef.current.innerHTML);
+      setDescription(cleanFontStyles(descEditorRef.current.innerHTML));
     }
     if (fullscreenDescEditorRef.current) {
-      setDescription(fullscreenDescEditorRef.current.innerHTML);
+      setDescription(cleanFontStyles(fullscreenDescEditorRef.current.innerHTML));
     }
+  };
+
+  const handlePasteDescription = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const clipboardData = e.clipboardData;
+    const pastedHtml = clipboardData.getData("text/html");
+    const pastedText = clipboardData.getData("text/plain");
+
+    if (pastedHtml) {
+      try {
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(pastedHtml, "text/html");
+
+        // Remove <font> tags while preserving content
+        doc.querySelectorAll("font").forEach(f => {
+          f.replaceWith(...Array.from(f.childNodes));
+        });
+
+        // Strip font-family, font-size, font, color, background from all tags
+        doc.querySelectorAll("*").forEach(el => {
+          el.removeAttribute("face");
+          el.removeAttribute("color");
+          el.removeAttribute("size");
+          if (el.hasAttribute("style")) {
+            const style = el.getAttribute("style") || "";
+            const cleanedStyle = style
+              .replace(/font-family\s*:\s*[^;]+;?/gi, "")
+              .replace(/font-size\s*:\s*[^;]+;?/gi, "")
+              .replace(/font\s*:\s*[^;]+;?/gi, "")
+              .replace(/color\s*:\s*[^;]+;?/gi, "")
+              .replace(/background(-color)?\s*:\s*[^;]+;?/gi, "")
+              .trim();
+            if (cleanedStyle) {
+              el.setAttribute("style", cleanedStyle);
+            } else {
+              el.removeAttribute("style");
+            }
+          }
+        });
+
+        const cleanHtml = doc.body.innerHTML;
+        document.execCommand("insertHTML", false, cleanHtml);
+      } catch {
+        document.execCommand("insertText", false, pastedText);
+      }
+    } else if (pastedText) {
+      document.execCommand("insertText", false, pastedText);
+    }
+
+    setTimeout(() => {
+      if (e.currentTarget) {
+        setDescription(cleanFontStyles(e.currentTarget.innerHTML));
+      }
+    }, 0);
   };
 
   const handleRemoveQuestion = (idx: number) => {
@@ -393,9 +538,17 @@ export default function JobsView({
 
     const skills = skillsString.split(",").map(s => s.trim()).filter(Boolean);
 
+    const assignedRecruiterId =
+      editingJob?.recruiterId && isValidSixDigitRecruiterId(editingJob.recruiterId)
+        ? editingJob.recruiterId
+        : isValidSixDigitRecruiterId(recruiterId)
+          ? String(recruiterId)
+          : DEFAULT_PRIMARY_RECRUITER_ID;
+
     const jobObj: Job = {
       ...(editingJob || {}),
-      id: editingJob ? editingJob.id : Date.now(),
+      id: editingJob ? editingJob.id : generateUniqueSixDigitJobId(jobs.map(j => j.id)),
+      recruiterId: assignedRecruiterId,
       title: formatTitleCase(title.trim()),
       company: formatTitleCase(company.trim()),
       dept: finalDept,
@@ -408,8 +561,8 @@ export default function JobsView({
       description: formatSentenceCapitalization(description.trim()),
       benefits,
       deadline,
-      durationDays: isCustomDuration ? (parseInt(customDurationDays) || 1) : (parseInt(durationDays) || 15),
-      expiresAt: new Date(Date.now() + (isCustomDuration ? (parseInt(customDurationDays) || 1) : (parseInt(durationDays) || 15)) * 24 * 60 * 60 * 1000).toISOString(),
+      durationDays: isCustomDuration ? (parseInt(customDurationDays) || 1) : (parseInt(durationDays) || 30),
+      expiresAt: new Date(Date.now() + (isCustomDuration ? (parseInt(customDurationDays) || 1) : (parseInt(durationDays) || 30)) * 24 * 60 * 60 * 1000).toISOString(),
       status,
       postedBy: editingJob ? editingJob.postedBy : (recruiterName || "Rahul Sharma"),
       createdAt: editingJob ? editingJob.createdAt : new Date().toISOString().slice(0, 10),
@@ -469,14 +622,14 @@ export default function JobsView({
     setCustomSalaryText("");
     setExternalApplyUrl("");
     setExperience("Fresher");
-    setSkillsString("React, Node.js, TypeScript, Tailwind CSS");
+    setSkillsString("");
     setDescription("");
     if (descEditorRef.current) descEditorRef.current.innerHTML = "";
     if (fullscreenDescEditorRef.current) fullscreenDescEditorRef.current.innerHTML = "";
-    setDurationDays("15");
+    setDurationDays("30");
     setIsCustomDuration(false);
-    setCustomDurationDays("15");
-    setBenefits("Health insurance, Unlimited PTO, Work stipend");
+    setCustomDurationDays("30");
+    setBenefits("");
     setDeadline("2026-08-30");
     setEnableScreening(false);
     setScreeningQuestions([
@@ -520,8 +673,8 @@ export default function JobsView({
     e.stopPropagation();
     const job = jobs.find(j => j.id === jobId);
     const origin = typeof window !== "undefined" ? window.location.origin : "";
-    const recruiterParam = job?.recruiterId ? `&recruiterId=${job.recruiterId}` : "";
-    const applyUrl = `${origin}/apply?jobId=${jobId}${recruiterParam}`;
+    const effectiveRecId = job?.recruiterId || recruiterId || DEFAULT_PRIMARY_RECRUITER_ID;
+    const applyUrl = `${origin}/apply?jobId=${jobId}&recruiterId=${effectiveRecId}`;
     navigator.clipboard.writeText(applyUrl);
     setCopiedJobId(jobId);
     setTimeout(() => setCopiedJobId(null), 2000);
@@ -583,6 +736,17 @@ export default function JobsView({
             </button>
           </div>
 
+          {/* Sort filter: Newest / Oldest */}
+          <select
+            value={jobSort}
+            onChange={(e) => setJobSort(e.target.value as "newest" | "oldest")}
+            className="bg-white text-slate-800 border border-slate-300 rounded-xl px-2.5 py-2 sm:py-2.5 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500/20 cursor-pointer shrink-0"
+            title="Sort jobs"
+          >
+            <option value="newest">Newest Job</option>
+            <option value="oldest">Oldest Job</option>
+          </select>
+
           {/* Delete Job(s) Selection Mode Toggle Button */}
           <button
             type="button"
@@ -604,6 +768,7 @@ export default function JobsView({
           <button
             type="button"
             onClick={() => setShowModal(true)}
+            data-create-job="true"
             className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl px-3 sm:px-4 py-2 sm:py-2.5 transition-colors focus:outline-none shadow-sm flex items-center gap-1 sm:gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -675,7 +840,14 @@ export default function JobsView({
             ? "grid-cols-1 lg:grid-cols-2" 
             : "grid-cols-1 md:grid-cols-2 lg:grid-cols-3"
       }`}>
-        {jobs.map((job, index) => {
+        {jobs
+          .map((j, origIdx) => ({ j, origIdx }))
+          .sort((a, b) => {
+            const ta = Date.parse(a.j.createdAt || "") || 0;
+            const tb = Date.parse(b.j.createdAt || "") || 0;
+            return jobSort === "newest" ? tb - ta : ta - tb;
+          })
+          .map(({ j: job, origIdx: index }) => {
           const isSelected = selectedJobIds.includes(job.id);
           return (
             <div 
@@ -748,25 +920,21 @@ export default function JobsView({
                       <div className="flex items-center gap-1.5 flex-wrap">
                         {!isExpired && job.status === "active" ? (
                           <>
-                            <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full border bg-emerald-50 text-emerald-700 border-emerald-200 flex items-center gap-1">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" /> Job Live
+                            <span className="text-[9px] font-black uppercase tracking-wider px-2.5 py-1 rounded-sm border bg-emerald-800 text-white border-emerald-900 flex items-center gap-1.5 tracking-[0.12em]">
+                              Job Live
                             </span>
-                            <span className={`text-[9px] font-extrabold px-2 py-0.5 rounded-full border flex items-center gap-1 ${
-                              daysLeft <= 3 
-                                ? "bg-amber-50 text-amber-800 border-amber-300 font-black animate-pulse" 
-                                : "bg-indigo-50 text-indigo-700 border-indigo-200"
-                            }`}>
-                              <Clock className="w-2.5 h-2.5" />
+                            <span className="text-[9px] font-extrabold uppercase tracking-[0.1em] px-2.5 py-1 rounded-sm border flex items-center gap-1 bg-slate-100 text-slate-800 border-slate-200">
+                              <Clock className="w-2.5 h-2.5 text-slate-600" />
                               {daysLeft} {daysLeft === 1 ? "Day" : "Days"} Left
                             </span>
                           </>
                         ) : job.status === "closed" ? (
-                          <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 flex items-center gap-1">
-                            <AlertCircle className="w-2.5 h-2.5" /> Job Stopped
+                          <span className="text-[9px] font-black uppercase tracking-wider px-2.5 py-1 rounded-sm bg-[#8B1A1A] text-white border-[#6E1414] border flex items-center gap-1.5 tracking-[0.12em]">
+                            <AlertCircle className="w-2.5 h-2.5 text-red-100" /> Job Stopped
                           </span>
                         ) : isExpired ? (
-                          <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 flex items-center gap-1">
-                            <AlertCircle className="w-2.5 h-2.5" /> Expired (15 Days Up)
+                          <span className="text-[9px] font-black uppercase tracking-wider px-2.5 py-1 rounded-sm bg-[#8B1A1A] text-white border-[#6E1414] border flex items-center gap-1.5 tracking-[0.12em]">
+                            <AlertCircle className="w-2.5 h-2.5 text-red-100" /> Job Expired
                           </span>
                         ) : (
                           <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full border bg-amber-50 text-amber-700 border-amber-200">
@@ -776,7 +944,41 @@ export default function JobsView({
                       </div>
                     );
                   })()}
-                  <span className="text-[10px] text-slate-400 font-extrabold uppercase">{job.dept}</span>
+                  <span className="text-[10px] text-slate-700 bg-slate-100 border border-slate-200/80 px-2.5 py-1 rounded-md font-bold uppercase tracking-wider whitespace-normal max-w-full inline-block leading-tight">{job.dept}</span>
+                </div>
+
+                
+                {/* Card Posted, Remaining Time, Views and Responses Metrics */}
+                <div className="bg-slate-50 border border-slate-100 rounded-xl p-2.5 space-y-1.5 text-[11px] font-medium text-slate-600 mt-2">
+                  <div className="flex items-center justify-between gap-1 text-[11px]">
+                    <span className="flex items-center gap-1 text-slate-500 shrink-0">
+                      <Calendar className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                      <strong className="font-bold text-slate-700">Posted:</strong>
+                    </span>
+                    <span className="text-slate-800 font-semibold text-right leading-tight">
+                      {formatExactDateTime(job.createdAt)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 pt-1 border-t border-slate-200/50 text-[10.5px]">
+                    <div className="flex items-center gap-1" title="Remaining active days">
+                      <Clock className="w-3 h-3 text-indigo-500 shrink-0" />
+                      <span className="font-semibold text-slate-700">
+                        {getDaysRemaining(job) > 0 && job.status === "active" ? `${getDaysRemaining(job)}d left` : "Expired"}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 justify-center" title="Real views tracked">
+                      <Eye className="w-3 h-3 text-black shrink-0" />
+                      <span className="font-bold text-black">
+                        {getAccurateViews(job.id, job.views)} views
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 justify-end" title="Total applicants applied">
+                      <Users className="w-3 h-3 text-slate-700 shrink-0" />
+                      <span className="font-bold text-slate-900">
+                        {(candidates || []).filter(c => c.jobId === job.id).length || job.applications || 0} applied
+                      </span>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Optional company logo on top of title inside card if logoPosition is set to cards */}
@@ -842,7 +1044,7 @@ export default function JobsView({
                     <div className="flex items-center gap-2 text-xs text-slate-500 font-medium">
                       <Clock className="w-3.5 h-3.5 text-indigo-500" />
                       <span>
-                        {job.durationDays || 15}-Day Live Window: <strong className={getDaysRemaining(job) > 0 && job.status === "active" ? "text-indigo-600 font-bold" : "text-rose-600 font-bold"}>
+                        {job.durationDays || 30}-Day Live Window: <strong className={getDaysRemaining(job) > 0 && job.status === "active" ? "text-indigo-600 font-bold" : "text-blue-800 font-bold"}>
                           {getDaysRemaining(job) > 0 && job.status === "active" ? `${getDaysRemaining(job)} ${getDaysRemaining(job) === 1 ? 'Day' : 'Days'} Left` : 'Posting Stopped (Expired)'}
                         </strong>
                       </span>
@@ -882,56 +1084,87 @@ export default function JobsView({
                 )}
               </div>
 
-              {/* Card Footer Actions */}
-              <div className="border-t border-slate-100 pt-4 flex items-center justify-between text-xs font-bold text-slate-600 mt-4">
-                <span className="text-indigo-600 group-hover:text-indigo-700 flex items-center gap-1 transition-all">
-                  ATS Board <ArrowRight className="w-3.5 h-3.5" />
-                </span>
-                
-                <div className="flex gap-1.5" onClick={(e) => e.stopPropagation()}>
-                  <button 
-                    onClick={(e) => handleCopyLink(job.id, e)}
-                    className="bg-slate-50 hover:bg-slate-100 text-slate-700 p-1.5 rounded-lg border border-slate-200 flex items-center gap-1 transition-colors"
-                    title="Copy direct application link"
+              {/* Card Footer Actions - ATS Board on top, Preview/Link/Share/Edit/Stop Job in one single responsive line */}
+              <div className="border-t border-slate-100 pt-3 mt-3 space-y-2 w-full">
+                <div className="flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => onSelectJob(job.id)}
+                    className="text-indigo-600 hover:text-indigo-800 flex items-center gap-1 transition-all font-extrabold text-xs cursor-pointer"
                   >
-                    {copiedJobId === job.id ? (
-                      <span className="text-[10px] font-black text-emerald-600 px-1">Copied!</span>
-                    ) : (
-                      <Clipboard className="w-3.5 h-3.5" />
-                    
-                )}
+                    ATS Board <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="text-[9px] font-bold text-slate-400 tracking-wide">
+                    #{job.id}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-1 flex-nowrap w-full" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    onClick={(e) => { e.stopPropagation(); setPreviewingJob(job); }}
+                    className="flex-1 min-w-0 justify-center bg-slate-100 hover:bg-slate-200 text-slate-800 px-1.5 py-1.5 rounded-lg border border-slate-200/80 flex items-center gap-0.5 text-[10px] font-bold whitespace-nowrap transition-colors cursor-pointer"
+                    title="Preview job opening details"
+                  >
+                    <Eye className={`w-2.5 h-2.5 text-slate-600 shrink-0 ${cardSize === "compact" ? "lg:hidden" : ""}`} />
+                    <span>Preview</span>
                   </button>
 
                   <button 
-                    onClick={() => setSharingJob(job)} 
-                    className="bg-slate-50 hover:bg-indigo-50 hover:text-indigo-600 text-slate-700 px-3 py-1.5 rounded-lg border border-slate-200 flex items-center gap-1 transition-all"
+                    type="button"
+                    onClick={(e) => handleCopyLink(job.id, e)}
+                    className="flex-1 min-w-0 justify-center bg-slate-100 hover:bg-slate-200 text-slate-700 px-1.5 py-1.5 rounded-lg border border-slate-200/80 flex items-center gap-0.5 text-[10px] font-bold whitespace-nowrap transition-colors cursor-pointer"
+                    title="Copy direct application link"
                   >
-                    <Share2 className="w-3.5 h-3.5" /> Share
+                    {copiedJobId === job.id ? (
+                      <span className="text-[9.5px] font-black text-emerald-700">Copied</span>
+                    ) : (
+                      <>
+                        <Clipboard className={`w-2.5 h-2.5 text-slate-500 shrink-0 ${cardSize === "compact" ? "lg:hidden" : ""}`} />
+                        <span>Link</span>
+                      </>
+                    )}
                   </button>
+
                   <button 
-                    onClick={(e) => { e.stopPropagation(); openEditModal(job); }}
-                    className="bg-slate-50 hover:bg-indigo-50 hover:text-indigo-600 text-slate-700 px-3 py-1.5 rounded-lg border border-slate-200 flex items-center gap-1 transition-all"
+                    type="button"
+                    onClick={() => setSharingJob(job)} 
+                    className="flex-1 min-w-0 justify-center bg-slate-100 hover:bg-indigo-50 hover:text-indigo-600 text-slate-700 px-1.5 py-1.5 rounded-lg border border-slate-200/80 flex items-center gap-0.5 text-[10px] font-bold whitespace-nowrap transition-all cursor-pointer"
+                    title="Share job opening"
                   >
-                    <Edit2 className="w-3.5 h-3.5" /> Edit
+                    <Share2 className={`w-2.5 h-2.5 text-slate-500 shrink-0 ${cardSize === "compact" ? "lg:hidden" : ""}`} />
+                    <span>Share</span>
+                  </button>
+
+                  <button 
+                    type="button"
+                    onClick={(e) => { e.stopPropagation(); openEditModal(job); }}
+                    className="flex-1 min-w-0 justify-center bg-slate-100 hover:bg-indigo-50 hover:text-indigo-600 text-slate-700 px-1.5 py-1.5 rounded-lg border border-slate-200/80 flex items-center gap-0.5 text-[10px] font-bold whitespace-nowrap transition-all cursor-pointer"
+                    title="Edit job opening"
+                  >
+                    <Edit2 className={`w-2.5 h-2.5 text-slate-500 shrink-0 ${cardSize === "compact" ? "lg:hidden" : ""}`} />
+                    <span>Edit</span>
                   </button>
 
                   {getDaysRemaining(job) > 0 && job.status === "active" ? (
                     <button 
                       type="button"
                       onClick={(e) => handleStopJob(job.id, e)} 
-                      className="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-2.5 py-1.5 rounded-lg flex items-center gap-1 text-xs font-extrabold transition-all cursor-pointer shadow-2xs"
-                      title="Stop this job listing and disable it on job portal & homepage"
+                      className="flex-1 min-w-0 justify-center bg-[#8B1A1A] hover:bg-[#6E1414] text-white border border-[#6E1414] px-1.5 py-1.5 rounded-md flex items-center gap-0.5 text-[10px] font-extrabold whitespace-nowrap transition-all cursor-pointer shadow-2xs"
+                      title="Stop this job listing"
                     >
-                      <AlertCircle className="w-3.5 h-3.5 text-rose-600" /> Stop Job
+                      <AlertCircle className={`w-2.5 h-2.5 text-red-100 shrink-0 ${cardSize === "compact" ? "lg:hidden" : ""}`} />
+                      <span>Stop Job</span>
                     </button>
                   ) : (
                     <button 
                       type="button"
                       onClick={(e) => handleRepostJob(job.id, e)} 
-                      className="bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-600 px-2.5 py-1.5 rounded-lg flex items-center gap-1 text-xs font-extrabold transition-all cursor-pointer shadow-xs"
-                      title="Make this job live and available on job portal & homepage"
+                      className="flex-1 min-w-0 justify-center bg-emerald-700 hover:bg-emerald-800 text-white border border-emerald-800 px-1.5 py-1.5 rounded-lg flex items-center gap-0.5 text-[10px] font-extrabold whitespace-nowrap transition-all cursor-pointer shadow-xs"
+                      title="Make this job live starting day 1"
                     >
-                      <RotateCcw className="w-3.5 h-3.5" /> Live Job
+                      <RotateCcw className={`w-2.5 h-2.5 shrink-0 ${cardSize === "compact" ? "lg:hidden" : ""}`} />
+                      <span>Live Job</span>
                     </button>
                   )}
                 </div>
@@ -940,6 +1173,101 @@ export default function JobsView({
           );
         })}
       </div>
+
+      {/* Recruiter Job Preview Modal */}
+      {previewingJob && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl w-full max-w-2xl max-h-[90vh] overflow-hidden shadow-2xl flex flex-col animate-in zoom-in-95 duration-200">
+            <div className="p-6 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+              <div>
+                <span className="text-[10px] font-black tracking-widest text-indigo-600 uppercase bg-indigo-50 border border-indigo-100 rounded px-2 py-0.5 inline-block mb-1">
+                  {previewingJob.dept}
+                </span>
+                <h3 className="text-xl font-black text-slate-900">{formatTitleCase(previewingJob.title)}</h3>
+                <p className="text-xs text-slate-500 font-bold">{previewingJob.company} &bull; {previewingJob.location}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewingJob(null)}
+                className="text-slate-400 hover:text-slate-600 p-2 rounded-xl hover:bg-slate-200 transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-5 text-slate-700 text-xs sm:text-sm">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 border border-slate-100 rounded-2xl p-4 text-xs">
+                <div>
+                  <span className="text-[9px] font-black uppercase text-slate-400 block">Posted Date & Time</span>
+                  <span className="font-bold text-slate-800">{formatExactDateTime(previewingJob.createdAt)}</span>
+                </div>
+                <div>
+                  <span className="text-[9px] font-black uppercase text-slate-400 block">Remaining Time</span>
+                  <span className="font-bold text-indigo-600">{getDaysRemaining(previewingJob) > 0 && previewingJob.status === "active" ? `${getDaysRemaining(previewingJob)} Days Left` : "Expired / Stopped"}</span>
+                </div>
+                <div>
+                  <span className="text-[9px] font-black uppercase text-slate-400 block">Total Views</span>
+                  <span className="font-bold text-black">{getAccurateViews(previewingJob.id, previewingJob.views)}</span>
+                </div>
+                <div>
+                  <span className="text-[9px] font-black uppercase text-slate-400 block">Responses / Applied</span>
+                  <span className="font-bold text-emerald-600">{(candidates || []).filter(c => c.jobId === previewingJob.id).length || previewingJob.applications || 0} Candidates</span>
+                </div>
+              </div>
+
+              <div>
+                <h4 className="text-xs font-black uppercase tracking-wider text-slate-400 mb-2">Job Description</h4>
+                <div 
+                  className="bg-slate-50 border border-slate-100 rounded-2xl p-4 text-xs text-slate-700 leading-relaxed font-sans job-description-content whitespace-pre-line font-medium [&_*]:!font-sans [&_*]:![font-family:inherit]"
+                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(cleanFontStyles(previewingJob.description)) }}
+                />
+              </div>
+
+              {previewingJob.skills && previewingJob.skills.length > 0 && (
+                <div>
+                  <h4 className="text-xs font-black uppercase tracking-wider text-slate-400 mb-1.5">Required Skills</h4>
+                  <div className="flex flex-wrap gap-1.5">
+                    {previewingJob.skills.map((sk, idx) => (
+                      <span key={idx} className="bg-indigo-50 text-indigo-700 font-bold px-2.5 py-1 rounded-lg text-xs border border-indigo-100">
+                        {sk}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 border-t border-slate-100 bg-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                {getDaysRemaining(previewingJob) > 0 && previewingJob.status === "active" ? (
+                  <button 
+                    type="button"
+                    onClick={(e) => { handleStopJob(previewingJob.id, e); setPreviewingJob(prev => prev ? { ...prev, status: "closed" } : null); }} 
+                    className="bg-[#8B1A1A] hover:bg-[#6E1414] text-white border border-[#6E1414] px-3 py-1.5 rounded-md flex items-center gap-1.5 text-xs font-bold transition-all cursor-pointer shadow-xs"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5 text-red-100" /> Stop Job
+                  </button>
+                ) : (
+                  <button 
+                    type="button"
+                    onClick={(e) => { handleRepostJob(previewingJob.id, e); setPreviewingJob(prev => prev ? { ...prev, status: "active" } : null); }} 
+                    className="bg-emerald-700 hover:bg-emerald-800 text-white border border-emerald-800 px-3 py-1.5 rounded-xl flex items-center gap-1.5 text-xs font-bold transition-all cursor-pointer shadow-xs"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> Make Job Live (Day 1)
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewingJob(null)}
+                className="px-5 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
+              >
+                Close Preview
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Direct Social Share Dialog Portal */}
       {sharingJob && (
@@ -975,8 +1303,8 @@ export default function JobsView({
                     <button
                       onClick={() => {
                         const origin = typeof window !== "undefined" ? window.location.origin : "";
-                        const recruiterParam = sharingJob.recruiterId ? `&recruiterId=${sharingJob.recruiterId}` : "";
-                        const applyUrl = `${origin}/apply?jobId=${sharingJob.id}${recruiterParam}`;
+                        const effectiveRecId = sharingJob.recruiterId || recruiterId || DEFAULT_PRIMARY_RECRUITER_ID;
+                        const applyUrl = `${origin}/apply?jobId=${sharingJob.id}&recruiterId=${effectiveRecId}`;
                         const post = `🚀 We're hiring a ${sharingJob.title} at ${sharingJob.company}! Join our high-impact team. \n\n💼 Department: ${sharingJob.dept}\n📍 Location: ${sharingJob.location}\n💰 Salary expectation: ${sharingJob.salary}\n\n👉 Apply directly here: ${applyUrl}\n\n#hiring #recruiting #jobopportunity`;
                         navigator.clipboard.writeText(post);
                         alert("LinkedIn prompt copy saved to clipboard!");
@@ -999,8 +1327,8 @@ export default function JobsView({
                     <button
                       onClick={() => {
                         const origin = typeof window !== "undefined" ? window.location.origin : "";
-                        const recruiterParam = sharingJob.recruiterId ? `&recruiterId=${sharingJob.recruiterId}` : "";
-                        const applyUrl = `${origin}/apply?jobId=${sharingJob.id}${recruiterParam}`;
+                        const effectiveRecId = sharingJob.recruiterId || recruiterId || DEFAULT_PRIMARY_RECRUITER_ID;
+                        const applyUrl = `${origin}/apply?jobId=${sharingJob.id}&recruiterId=${effectiveRecId}`;
                         const msg = `Hi! We are seeking a ${sharingJob.title} at ${sharingJob.company} (${sharingJob.location}). Apply directly here: ${applyUrl}`;
                         window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`);
                       }}
@@ -1073,10 +1401,11 @@ export default function JobsView({
               <div
                 ref={fullscreenDescEditorRef}
                 contentEditable
-                onInput={(e) => setDescription(e.currentTarget.innerHTML)}
-                onBlur={(e) => setDescription(e.currentTarget.innerHTML)}
+                onPaste={handlePasteDescription}
+                onInput={(e) => setDescription(cleanFontStyles(e.currentTarget.innerHTML))}
+                onBlur={(e) => setDescription(cleanFontStyles(e.currentTarget.innerHTML))}
                 data-placeholder="Write a professional, attractive, and highly human-touch Job Description..."
-                className="w-full flex-1 border border-slate-200 rounded-2xl p-6 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-slate-50/30 text-slate-800 leading-relaxed overflow-y-auto whitespace-pre-wrap empty:before:content-[attr(data-placeholder)] empty:before:text-slate-400 empty:before:pointer-events-none [&>strong]:font-extrabold [&>strong]:text-slate-950 [&>b]:font-extrabold [&>b]:text-slate-950"
+                className="w-full flex-1 border border-slate-200 rounded-2xl p-6 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-slate-50/30 text-slate-800 leading-relaxed overflow-y-auto whitespace-pre-wrap font-sans job-description-content [&_*]:!font-sans [&_*]:![font-family:inherit] empty:before:content-[attr(data-placeholder)] empty:before:text-slate-400 empty:before:pointer-events-none [&>strong]:font-extrabold [&>strong]:text-slate-950 [&>b]:font-extrabold [&>b]:text-slate-950"
               />
             </div>
             
@@ -1198,7 +1527,8 @@ export default function JobsView({
                     <input autoCapitalize="words"
                       type="text"
                       value={location}
-                      onChange={(e) => setLocation(e.target.value)}
+                      onChange={(e) => { const v = e.target.value; setLocation(v.length > 0 ? v.charAt(0).toUpperCase() + v.slice(1) : ""); }}
+                      onBlur={() => setLocation(formatTitleCase(location))}
                       className="w-full border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500/10 focus:border-indigo-500 bg-slate-50/50 text-slate-800"
                     />
                   </div>
@@ -1348,7 +1678,7 @@ export default function JobsView({
                       <option value="7">7 Days (1 Week)</option>
                       <option value="10">10 Days</option>
                       <option value="15">15 Days</option>
-                      <option value="30">30 Days (1 Month)</option>
+                      <option value="30">Default 1 Month (30 Days)</option>
                       <option value="custom">Custom Duration (Choose days)...</option>
                     </select>
                     {isCustomDuration && (
@@ -1398,26 +1728,83 @@ export default function JobsView({
 
                   <div className="space-y-1.5">
                     {screeningQuestions.map((q, qIdx) => (
-                      <div key={qIdx} className="flex items-center justify-between bg-white px-3 py-1.5 rounded-xl border border-slate-200/60">
-                        <span className="text-xs text-slate-700 font-semibold truncate flex-1 pr-4">
-                          {qIdx + 1}. {q}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveQuestion(qIdx)}
-                          className="text-slate-400 hover:text-red-500 p-1 transition-colors"
-                          title="Remove Question"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                      <div key={qIdx} className="bg-white px-3 py-2 rounded-xl border border-slate-200/60">
+                        {editingQIdx === qIdx ? (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              value={editingQText}
+                              onChange={(e) => setEditingQText(e.target.value)}
+                              className="flex-1 min-w-[160px] border border-slate-300 rounded-lg px-2.5 py-1 text-xs focus:outline-none"
+                            />
+                            <select
+                              value={editingQType}
+                              onChange={(e) => setEditingQType(e.target.value as "yesno" | "custom")}
+                              className="border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-700"
+                            >
+                              <option value="yesno">Yes / No</option>
+                              <option value="custom">Custom Answer</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!editingQText.trim()) return;
+                                const cleanText = editingQText.replace(/\s*\[(Yes\/No|Custom Answer)\]\s*$/i, "").trim();
+                                const tag = editingQType === "yesno" ? "[Yes/No]" : "[Custom Answer]";
+                                const updated = screeningQuestions.map((item, idx) => idx === qIdx ? `${cleanText} ${tag}` : item);
+                                setScreeningQuestions(updated);
+                                setEditingQIdx(null);
+                              }}
+                              className="bg-emerald-800 text-white text-[10px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingQIdx(null)}
+                              className="bg-slate-100 text-slate-600 text-[10px] font-bold px-2 py-1 rounded-lg cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs text-slate-700 font-semibold truncate flex-1 pr-2">
+                              {qIdx + 1}. {q}
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const isCustom = /\[Custom Answer\]/i.test(q);
+                                  setEditingQIdx(qIdx);
+                                  setEditingQText(q.replace(/\s*\[(Yes\/No|Custom Answer)\]\s*$/i, "").trim());
+                                  setEditingQType(isCustom ? "custom" : "yesno");
+                                }}
+                                className="text-slate-400 hover:text-indigo-600 p-1 transition-colors cursor-pointer"
+                                title="Edit Question"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveQuestion(qIdx)}
+                                className="text-slate-400 hover:text-red-500 p-1 transition-colors cursor-pointer"
+                                title="Remove Question"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
 
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <input autoCapitalize="words"
                       type="text"
-                      placeholder="Add custom question (e.g. Do you have experience with Drizzle ORM?)"
+                      placeholder="Add custom question (e.g. Do you have experience with React?)"
                       value={newQuestion}
                       onChange={(e) => setNewQuestion(e.target.value)}
                       onKeyDown={(e) => {
@@ -1426,15 +1813,83 @@ export default function JobsView({
                           handleAddQuestion();
                         }
                       }}
-                      className="flex-1 border border-slate-200 bg-white rounded-xl px-3 py-2 text-xs focus:outline-none"
+                      className="flex-1 min-w-[180px] border border-slate-200 bg-white rounded-xl px-3 py-2 text-xs focus:outline-none"
                     />
+                    <select
+                      value={newQuestionType}
+                      onChange={(e) => setNewQuestionType(e.target.value as "yesno" | "custom")}
+                      className="border border-slate-200 bg-white rounded-xl px-2.5 py-2 text-xs font-bold text-slate-700 focus:outline-none"
+                    >
+                      <option value="yesno">Yes / No</option>
+                      <option value="custom">Custom Answer</option>
+                    </select>
                     <button
                       type="button"
                       onClick={handleAddQuestion}
-                      className="bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs rounded-xl px-3 py-2 flex items-center gap-1.5 shrink-0"
+                      className="bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs rounded-xl px-3 py-2 flex items-center gap-1.5 shrink-0 cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" /> Add
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newQuestion.trim()) return;
+                        const tag = newQuestionType === "yesno" ? "[Yes/No]" : "[Custom Answer]";
+                        const formatted = newQuestion.trim().includes("[") ? newQuestion.trim() : `${newQuestion.trim()} ${tag}`;
+                        handleSaveQuestionToBank(formatted);
+                      }}
+                      className="bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold text-xs rounded-xl px-3 py-2 shrink-0 cursor-pointer"
+                      title="Save this question for future jobs"
+                    >
+                      Save Question
+                    </button>
+                  </div>
+
+                  {/* Quick Preset Yes/No & Saved Questions */}
+                  <div className="pt-2 border-t border-slate-200/70 space-y-2">
+                    <span className="text-[9px] font-black text-slate-500 uppercase tracking-wider block">
+                      Quick Add Preset Questions (Click to add)
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {PRESET_SCREENING_QUESTIONS.map((pq, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() => {
+                            if (!screeningQuestions.includes(pq)) {
+                              setScreeningQuestions([...screeningQuestions, pq]);
+                            }
+                          }}
+                          className="text-[10px] font-bold bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 px-2.5 py-1 rounded-lg cursor-pointer text-left"
+                        >
+                          + {pq}
+                        </button>
+                      ))}
+                    </div>
+
+                    {savedScreeningQuestions.length > 0 && (
+                      <div className="pt-1 space-y-1.5">
+                        <span className="text-[9px] font-black text-slate-500 uppercase tracking-wider block">
+                          My Saved Questions
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {savedScreeningQuestions.map((sq, i) => (
+                            <button
+                              key={i}
+                              type="button"
+                              onClick={() => {
+                                if (!screeningQuestions.includes(sq)) {
+                                  setScreeningQuestions([...screeningQuestions, sq]);
+                                }
+                              }}
+                              className="text-[10px] font-bold bg-slate-800 hover:bg-slate-900 text-white px-2.5 py-1 rounded-lg cursor-pointer text-left"
+                            >
+                              + {sq}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
                 </>
@@ -1487,10 +1942,11 @@ export default function JobsView({
                   <div
                     ref={descEditorRef}
                     contentEditable
-                    onInput={(e) => setDescription(e.currentTarget.innerHTML)}
-                    onBlur={(e) => setDescription(e.currentTarget.innerHTML)}
+                    onPaste={handlePasteDescription}
+                    onInput={(e) => setDescription(cleanFontStyles(e.currentTarget.innerHTML))}
+                    onBlur={(e) => setDescription(cleanFontStyles(e.currentTarget.innerHTML))}
                     data-placeholder="Provide a description of the responsibilities and requirements..."
-                    className="w-full border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/10 focus:border-indigo-500 bg-white text-slate-800 min-h-[160px] max-h-[360px] leading-relaxed overflow-y-auto whitespace-pre-wrap empty:before:content-[attr(data-placeholder)] empty:before:text-slate-400 empty:before:pointer-events-none [&>strong]:font-extrabold [&>strong]:text-slate-950 [&>b]:font-extrabold [&>b]:text-slate-950 shadow-2xs"
+                    className="w-full border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/10 focus:border-indigo-500 bg-white text-slate-800 min-h-[160px] max-h-[360px] leading-relaxed overflow-y-auto whitespace-pre-wrap font-sans job-description-content [&_*]:!font-sans [&_*]:![font-family:inherit] empty:before:content-[attr(data-placeholder)] empty:before:text-slate-400 empty:before:pointer-events-none [&>strong]:font-extrabold [&>strong]:text-slate-950 [&>b]:font-extrabold [&>b]:text-slate-950 shadow-2xs"
                   />
                 </div>
 

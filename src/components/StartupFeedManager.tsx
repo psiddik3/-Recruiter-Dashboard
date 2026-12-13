@@ -3,7 +3,7 @@ import { startupFeedDb, StartupPost } from "../lib/firebase";
 import { Rocket, Search, Edit3, Trash2, ExternalLink, Plus, RefreshCw, Layers, CheckCircle2, AlertCircle, Eye, Sparkles, FileText, Globe, X, Image as ImageIcon, Upload, Link as LinkIcon } from "lucide-react";
 
 const CATEGORY_OPTIONS = [
-  { value: "funding", label: "Funding", badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+  { value: "funding", label: "Funding", badgeClass: "bg-emerald-700 text-white border-emerald-800" },
   { value: "stories", label: "Stories", badgeClass: "bg-indigo-50 text-indigo-700 border-indigo-200" },
   { value: "events", label: "Events", badgeClass: "bg-amber-50 text-amber-700 border-amber-200" },
   { value: "accelerators", label: "Accelerators", badgeClass: "bg-violet-50 text-violet-700 border-violet-200" },
@@ -510,7 +510,7 @@ export default function StartupFeedManager() {
                           <button
                             type="button"
                             onClick={() => handleEditClick(post)}
-                            className="p-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg border border-emerald-200 transition-colors cursor-pointer flex items-center gap-1 text-[11px] font-bold"
+                            className="p-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg border border-emerald-800 transition-colors cursor-pointer flex items-center gap-1 text-[11px] font-bold"
                             title="Edit this post"
                           >
                             <Edit3 className="w-3.5 h-3.5" /> Edit
@@ -518,7 +518,7 @@ export default function StartupFeedManager() {
                           <button
                             type="button"
                             onClick={() => handleDeletePost(post.id)}
-                            className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-lg border border-rose-200 transition-colors cursor-pointer"
+                            className="p-1.5 bg-red-800 hover:bg-red-900 text-white rounded-lg border border-red-900 transition-colors cursor-pointer"
                             title="Delete this post"
                           >
                             <Trash2 className="w-3.5 h-3.5" />

@@ -105,4 +105,4 @@ export interface EmailTemplate {
   body: string;
 }
 
-export type ViewType = "dashboard" | "jobs" | "ats-workspace" | "sharekit" | "talentpool" | "candidate-portal" | "settings" | "founder-console" | "central-pool" | "public-home";
+export type ViewType = "dashboard" | "jobs" | "ats-workspace" | "sharekit" | "talentpool" | "candidate-portal" | "settings" | "feedback" | "founder-console" | "central-pool" | "public-home";

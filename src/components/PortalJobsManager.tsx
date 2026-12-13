@@ -33,7 +33,7 @@ export default function PortalJobsManager() {
   const [formSkills, setFormSkills] = useState("");
   const [formDescription, setFormDescription] = useState("");
   const [formApplyLink, setFormApplyLink] = useState("");
-  const [formDurationDays, setFormDurationDays] = useState("15");
+  const [formDurationDays, setFormDurationDays] = useState("30");
   const [isDescriptionExpanded, setIsDescriptionExpanded] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
@@ -164,7 +164,7 @@ export default function PortalJobsManager() {
       setFormSkills("");
       setFormDescription("");
       setFormApplyLink("");
-      setFormDurationDays("15");
+      setFormDurationDays("30");
 
       setActiveTab("moderation");
       fetchPortalJobs();
@@ -220,24 +220,24 @@ export default function PortalJobsManager() {
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm border-l-4 border-l-emerald-500">
+        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm border-l-4 border-l-emerald-700">
           <div className="flex items-center justify-between mb-2">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Live & Approved</span>
-            <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+            <CheckCircle2 className="w-4 h-4 text-emerald-700" />
           </div>
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-extrabold text-emerald-700">{loading ? "..." : approvedCount}</span>
+            <span className="text-2xl font-extrabold text-emerald-800">{loading ? "..." : approvedCount}</span>
             <span className="text-[10px] text-slate-400 font-bold uppercase">Active Public</span>
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm border-l-4 border-l-rose-500">
+        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm border-l-4 border-l-red-800">
           <div className="flex items-center justify-between mb-2">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Rejected Posts</span>
-            <XCircle className="w-4 h-4 text-rose-500" />
+            <XCircle className="w-4 h-4 text-red-800" />
           </div>
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-extrabold text-rose-700">{loading ? "..." : rejectedCount}</span>
+            <span className="text-2xl font-extrabold text-red-800">{loading ? "..." : rejectedCount}</span>
             <span className="text-[10px] text-slate-400 font-bold uppercase">Declined</span>
           </div>
         </div>
@@ -307,7 +307,7 @@ export default function PortalJobsManager() {
                 }}
                 className={`px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer transition-all border flex items-center gap-1.5 ${
                   isSelectionMode
-                    ? "bg-rose-50 text-rose-700 border-rose-200 ring-2 ring-rose-500/20"
+                    ? "bg-red-800 text-white border-red-900 ring-2 ring-red-700/20"
                     : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200"
                 }`}
               >
@@ -428,13 +428,19 @@ export default function PortalJobsManager() {
                         <span className="text-[10px] bg-slate-100 border border-slate-200 text-slate-600 font-bold px-2 py-0.5 rounded-md">
                           {j.industry}
                         </span>
-                        <span className={`text-[9px] font-black uppercase tracking-wide px-2 py-0.5 rounded border ${
-                          j.status === "approved" ? "bg-emerald-50 text-emerald-700 border-emerald-100" :
-                          j.status === "pending" ? "bg-amber-50 text-amber-700 border-amber-100 animate-pulse" :
-                          "bg-rose-50 text-rose-700 border-rose-100"
-                        }`}>
-                          {j.status}
-                        </span>
+                        {j.expiresAt && new Date(j.expiresAt).getTime() <= Date.now() ? (
+                          <span className="text-[9px] font-black uppercase tracking-wide px-2.5 py-0.5 rounded border bg-red-800 text-white border-red-900">
+                            Job Expired
+                          </span>
+                        ) : (
+                          <span className={`text-[9px] font-black uppercase tracking-wide px-2.5 py-0.5 rounded border ${
+                            j.status === "approved" ? "bg-emerald-700 text-white border-emerald-800" :
+                            j.status === "pending" ? "bg-amber-600 text-white border-amber-700 animate-pulse" :
+                            "bg-red-800 text-white border-red-900"
+                          }`}>
+                            {j.status}
+                          </span>
+                        )}
                         {j.postedByFounder && (
                           <span className="text-[9px] bg-indigo-50 border border-indigo-100 text-indigo-700 font-extrabold px-2 py-0.5 rounded">
                             ★ Founder Direct Post
@@ -495,7 +501,7 @@ export default function PortalJobsManager() {
                       {j.status === "pending" && (
                         <button
                           onClick={(e) => { e.stopPropagation(); handleApprove(j.id!, j.title); }}
-                          className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl px-4 py-2 shadow-sm transition-colors flex items-center gap-1 cursor-pointer w-full justify-center"
+                          className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl px-4 py-2 shadow-sm transition-colors flex items-center gap-1 cursor-pointer w-full justify-center"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" /> Approve Posting
                         </button>
@@ -504,16 +510,16 @@ export default function PortalJobsManager() {
                       {j.status === "approved" && (
                         <button
                           onClick={(e) => { e.stopPropagation(); handleReject(j.id!, j.title); }}
-                          className="bg-white hover:bg-slate-100 text-slate-600 font-bold text-xs rounded-xl px-4 py-2 border border-slate-200 transition-colors flex items-center gap-1 cursor-pointer w-full justify-center"
+                          className="bg-red-700 hover:bg-red-800 text-white font-bold text-xs rounded-xl px-4 py-2 border border-red-800 transition-colors flex items-center gap-1 cursor-pointer w-full justify-center"
                         >
-                          <XCircle className="w-3.5 h-3.5 text-rose-500" /> Revoke / Reject
+                          <XCircle className="w-3.5 h-3.5 text-red-100" /> Revoke / Reject
                         </button>
                       )}
 
                       {j.status === "rejected" && (
                         <button
                           onClick={(e) => { e.stopPropagation(); handleApprove(j.id!, j.title); }}
-                          className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl px-4 py-2 shadow-sm transition-colors flex items-center gap-1 cursor-pointer w-full justify-center"
+                          className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl px-4 py-2 shadow-sm transition-colors flex items-center gap-1 cursor-pointer w-full justify-center"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" /> Reactivate Post
                         </button>
@@ -521,7 +527,7 @@ export default function PortalJobsManager() {
 
                       <button
                         onClick={(e) => { e.stopPropagation(); handleRemove(j); }}
-                        className="text-slate-400 hover:text-rose-600 hover:bg-rose-50 p-2 rounded-xl transition-all border border-transparent hover:border-rose-100 cursor-pointer w-full justify-center flex items-center gap-1 text-xs font-bold"
+                        className="bg-red-800 hover:bg-red-900 text-white p-2 rounded-xl transition-all border border-red-900 cursor-pointer w-full justify-center flex items-center gap-1 text-xs font-bold"
                       >
                         <Trash2 className="w-3.5 h-3.5" /> Delete Permanently
                       </button>
@@ -642,7 +648,8 @@ export default function PortalJobsManager() {
                   type="text"
                   placeholder="e.g. Bangalore, India"
                   value={formLocation}
-                  onChange={(e) => setFormLocation(e.target.value)}
+                  onChange={(e) => { const v = e.target.value; setFormLocation(v.length > 0 ? v.charAt(0).toUpperCase() + v.slice(1) : ""); }}
+                  onBlur={() => setFormLocation(v => v.charAt(0).toUpperCase() + v.slice(1))}
                   className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500/10 focus:border-indigo-500 bg-slate-50/20 capitalize"
                 />
               </div>

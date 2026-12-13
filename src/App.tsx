@@ -9,6 +9,17 @@ import { portalDb, applicantsDb } from "./lib/firebase";
 import { configDb } from "./lib/configDb";
 import { calculateAtsScore } from "./lib/atsScore";
 import { formatTitleCase, getCandidateResponseTimestamp } from "./lib/formatUtils";
+import {
+  DEFAULT_PRIMARY_RECRUITER_ID,
+  DEFAULT_ADMIN_RECRUITER_ID,
+  isValidSixDigitJobId,
+  isValidSixDigitRecruiterId,
+  generateUniqueRecruiterId,
+  generateUniqueSixDigitJobId,
+  migrateTeamRecruiters,
+  migrateJobsSixDigitIds,
+  resolveJobOwnerRecruiterId
+} from "./lib/recruiterId";
 
 // Import modular layouts
 import DashboardView from "./components/DashboardView";
@@ -25,6 +36,7 @@ import HomeFeedManager from "./components/HomeFeedManager";
 import CommunityFeedManager from "./components/CommunityFeedManager";
 import StartupFeedManager from "./components/StartupFeedManager";
 import StartupCommunityManager from "./components/StartupCommunityManager";
+import FeedbackView, { RecruiterFeedbackItem } from "./components/FeedbackView";
 
 const slugify = (text: string) => {
   return text
@@ -48,11 +60,21 @@ export default function App() {
         try {
           const parsed = JSON.parse(saved);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            return parsed.map((j: Job) => ({
+            let savedRecs: any[] = [];
+            try {
+              const rawRecs = localStorage.getItem("recruit_crm_team_recruiters_v2");
+              if (rawRecs) savedRecs = migrateTeamRecruiters(JSON.parse(rawRecs)).recruiters;
+            } catch (_) {}
+            const formatted = parsed.map((j: Job) => ({
               ...j,
               title: formatTitleCase(j.title),
               company: formatTitleCase(j.company)
             }));
+            const { jobs: migratedJobs, changed } = migrateJobsSixDigitIds(formatted, savedRecs);
+            if (changed) {
+              try { localStorage.setItem("recruit_crm_jobs_v2", JSON.stringify(migratedJobs)); } catch (_) {}
+            }
+            return migratedJobs;
           }
         } catch (e) {}
       }
@@ -81,6 +103,24 @@ export default function App() {
     const saved = localStorage.getItem("recruit_crm_read_notifications_v1");
     return saved ? JSON.parse(saved) : [];
   });
+
+  const [recruiterFeedbacks, setRecruiterFeedbacks] = useState<RecruiterFeedbackItem[]>(() => {
+    try {
+      const saved = localStorage.getItem("recruit_crm_recruiter_feedback_v1");
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [highlightedRecruiterId, setHighlightedRecruiterId] = useState<string | null>(null);
+
+  const handleSaveFeedbacks = (updated: RecruiterFeedbackItem[]) => {
+    setRecruiterFeedbacks(updated);
+    try {
+      localStorage.setItem("recruit_crm_recruiter_feedback_v1", JSON.stringify(updated));
+    } catch {}
+    configDb.save({ recruiterFeedbacks: updated });
+  };
   
   // Custom template state
   const [templates, setTemplates] = useState<EmailTemplate[]>(() => {
@@ -109,9 +149,24 @@ export default function App() {
     password?: string;
   }>>(() => {
     const saved = localStorage.getItem("recruit_crm_team_recruiters_v2");
-    if (saved) return JSON.parse(saved);
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        const { recruiters: migrated, changed, idMap } = migrateTeamRecruiters(parsed);
+        if (changed) {
+          try {
+            localStorage.setItem("recruit_crm_team_recruiters_v2", JSON.stringify(migrated));
+            const currentLoggedId = localStorage.getItem("recruit_crm_logged_in_recruiter_id_v2");
+            if (currentLoggedId && idMap[currentLoggedId]) {
+              localStorage.setItem("recruit_crm_logged_in_recruiter_id_v2", idMap[currentLoggedId]);
+            }
+          } catch (e) {}
+        }
+        return migrated;
+      } catch (e) {}
+    }
     return [
-      { id: "1", name: "Siddharth", email: "siddharth@company.com", designation: "Talent Acquisition Partner", sourcedCount: 0, accessScope: "local", status: "active", joinedDate: "2025-08-01", password: "password123" }
+      { id: DEFAULT_PRIMARY_RECRUITER_ID, name: "Siddharth", email: "siddharth@company.com", designation: "Talent Acquisition Partner", sourcedCount: 0, accessScope: "local", status: "active", joinedDate: "2025-08-01", password: "password123" }
     ];
   });
 
@@ -212,6 +267,35 @@ export default function App() {
     }
   }, [globalMessage]);
 
+  // Real-time cross-tab feedback sync & Chrome tab unread message indicator
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === "recruit_crm_recruiter_feedback_v1" && e.newValue) {
+        try { setRecruiterFeedbacks(JSON.parse(e.newValue)); } catch {}
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  const unreadFeedbackCount = useMemo(() => {
+    if (isAdminMode) {
+      return recruiterFeedbacks.filter(f => f.status === "open" && f.messages[f.messages.length - 1]?.senderRole === "recruiter").length;
+    }
+    const myRecId = loggedInRecruiterId || activeRecruiterId || "";
+    return recruiterFeedbacks.filter(
+      f => String(f.recruiterId) === String(myRecId) && f.messages[f.messages.length - 1]?.senderRole === "admin"
+    ).length;
+  }, [recruiterFeedbacks, isAdminMode, loggedInRecruiterId, activeRecruiterId]);
+
+  useEffect(() => {
+    if (unreadFeedbackCount > 0) {
+      document.title = `(${unreadFeedbackCount}) New Message • Recruit CRM`;
+    } else {
+      document.title = "Recruit CRM";
+    }
+  }, [unreadFeedbackCount]);
+
   const [approvalRequest, setApprovalRequest] = useState<{
     id: string;
     name: string;
@@ -250,14 +334,15 @@ ${adminCompanyName || "Your Company Admin"} Network`);
   const handleConfirmApproval = () => {
     if (!approvalRequest) return;
     
-    // Create new active recruiter
-    const newRecId = String(teamRecruiters.length + 1);
+    // Create new active recruiter with a unique 6-digit numeric ID
+    const newRecId = generateUniqueRecruiterId(teamRecruiters.map(r => r.id));
     const newRec = {
       id: newRecId,
       name: approvalRequest.name,
       email: approvalRequest.email,
       phone: approvalRequest.phone || "",
       company: approvalRequest.company || adminCompanyName || "Your Company",
+      accountType: (approvalRequest as any).accountType || "company",
       designation: approvalRequest.designation,
       sourcedCount: 0,
       accessScope: "local" as const, // default isolated scope
@@ -341,6 +426,8 @@ ${adminCompanyName || "Your Company Admin"} Network`);
         setCurrentView("founder-console");
       } else if (path.includes("/configuration") || path.includes("/settings")) {
         setCurrentView("settings");
+      } else if (path.includes("/feedback")) {
+        setCurrentView("feedback");
       } else if (path.includes("/dashboard")) {
         setCurrentView("dashboard");
       } else {
@@ -431,6 +518,9 @@ ${adminCompanyName || "Your Company Admin"} Network`);
     } else if (path.includes("/configuration") || path.includes("/settings")) {
       setCurrentView("settings");
       setSelectedJobId(null);
+    } else if (path.includes("/feedback")) {
+      setCurrentView("feedback");
+      setSelectedJobId(null);
     } else {
       setCurrentView("dashboard");
       setSelectedJobId(null);
@@ -447,19 +537,38 @@ ${adminCompanyName || "Your Company Admin"} Network`);
     const roleParam = params.get("role");
     const isCurrentlyAdmin = (roleParam === "admin" || (typeof window !== "undefined" && window.location.pathname.startsWith("/admin")));
     
-    let savedCompany;
+    let savedCompany = "Your Company";
+    let initName = "Siddharth";
+    let initEmail = "siddharth@company.com";
+    let initPhone = "+91 98765 43210";
+    let initDesignation = "Talent Acquisition Partner";
+    let initLogo: string | undefined = undefined;
+    let initId = isCurrentlyAdmin ? DEFAULT_ADMIN_RECRUITER_ID : DEFAULT_PRIMARY_RECRUITER_ID;
+
     if (isCurrentlyAdmin) {
       savedCompany = localStorage.getItem("recruit_crm_admin_company_name") || "Your Company";
     } else {
-      savedCompany = "Your Company";
+      const savedRecId = localStorage.getItem("recruit_crm_logged_in_recruiter_id_v2");
+      const matchedRec = teamRecruiters.find(r => r.id === savedRecId) || teamRecruiters[0];
+      if (matchedRec) {
+        initId = matchedRec.id;
+        initName = formatTitleCase(matchedRec.name || initName);
+        initEmail = matchedRec.email || initEmail;
+        initPhone = (matchedRec as any).phone || initPhone;
+        savedCompany = (matchedRec as any).company || savedCompany;
+        initDesignation = matchedRec.designation || initDesignation;
+        initLogo = (matchedRec as any).companyLogo;
+      }
     }
     
     return {
-      name: "Siddharth",
-      email: "siddharth@company.com",
-      phone: "+91 98765 43210",
+      id: initId,
+      name: initName,
+      email: initEmail,
+      phone: initPhone,
       company: savedCompany,
-      designation: "Talent Acquisition Partner",
+      companyLogo: initLogo,
+      designation: initDesignation,
       darkMode: false,
       language: "English"
     };
@@ -473,7 +582,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
       let adminProfile = adminProfileStr ? JSON.parse(adminProfileStr) : {};
       
       setRecruiter({
-        id: "admin",
+        id: DEFAULT_ADMIN_RECRUITER_ID,
         name: adminProfile.name || "System Admin",
         email: adminProfile.email || "admin@spredone.in",
         phone: adminProfile.phone || "+91 98765 43210",
@@ -484,7 +593,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
       });
       return;
     }
-    const rId = loggedInRecruiterId || activeRecruiterId || "1";
+    const rId = loggedInRecruiterId || activeRecruiterId || teamRecruiters[0]?.id || DEFAULT_PRIMARY_RECRUITER_ID;
     const activeR = teamRecruiters.find(r => r.id === rId) || teamRecruiters.find(r => r.email === recruiter.email) || teamRecruiters[0];
     if (activeR) {
       setRecruiter(prev => ({
@@ -502,7 +611,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
         showPhoneOnApplyForm: (activeR as any).showPhoneOnApplyForm !== false
       }));
     }
-  }, [activeRecruiterId, loggedInRecruiterId, isAdminMode]);
+  }, [activeRecruiterId, loggedInRecruiterId, isAdminMode, teamRecruiters]);
 
   // Locked out suspended recruiters watch
   const loggedInRecruiter = useMemo(() => {
@@ -515,6 +624,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
       const welcomeKey = `recruit_crm_welcome_shown_${loggedInRecruiter.id}`;
       const hasSeenWelcome = localStorage.getItem(welcomeKey);
       if (!hasSeenWelcome) {
+        localStorage.setItem(welcomeKey, "true");
         setShowWelcomeModal(true);
       }
     }
@@ -895,7 +1005,21 @@ ${adminCompanyName || "Your Company Admin"} Network`);
       try {
         const parsedJobs = JSON.parse(savedJobs);
         if (Array.isArray(parsedJobs) && parsedJobs.length > 0) {
-          setJobs(parsedJobs);
+          const { jobs: migratedJobs, changed, jobIdMap } = migrateJobsSixDigitIds(parsedJobs, teamRecruiters);
+          setJobs(migratedJobs);
+          if (changed) {
+            localStorage.setItem("recruit_crm_jobs_v2", JSON.stringify(migratedJobs));
+            if (Object.keys(jobIdMap).length > 0 && savedCandidates) {
+              try {
+                const cands = JSON.parse(savedCandidates).map((c: any) =>
+                  c.jobId !== undefined && jobIdMap[String(c.jobId)]
+                    ? { ...c, jobId: jobIdMap[String(c.jobId)] }
+                    : c
+                );
+                localStorage.setItem("recruit_crm_candidates_v2", JSON.stringify(cands));
+              } catch (_) {}
+            }
+          }
         } else {
           setJobs(INITIAL_JOBS);
           localStorage.setItem("recruit_crm_jobs_v2", JSON.stringify(INITIAL_JOBS));
@@ -950,8 +1074,8 @@ ${adminCompanyName || "Your Company Admin"} Network`);
   useEffect(() => {
     portalDb.loadAll().then((firebaseJobs) => {
       if (firebaseJobs && firebaseJobs.length > 0) {
-        // Find current name of primary recruiter (ID "1")
-        const primaryRecruiter = teamRecruiters.find(r => r.id === "1");
+        // Find current name of primary recruiter
+        const primaryRecruiter = teamRecruiters[0];
         const primaryName = primaryRecruiter ? primaryRecruiter.name : "Siddharth";
 
         const mappedJobs: Job[] = firebaseJobs.map((fj: any, idx: number) => {
@@ -983,7 +1107,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
             recruiterId: fj.recruiterId || undefined,
             createdAt: fj.createdAt || new Date().toISOString(),
             expiresAt: fj.expiresAt,
-            durationDays: fj.durationDays || 15,
+            durationDays: fj.durationDays || 30,
             screeningQuestions: fj.screeningQuestions,
             views: 120,
             applications: 0,
@@ -1024,10 +1148,46 @@ ${adminCompanyName || "Your Company Admin"} Network`);
               });
             }
           });
+          const { jobs: normalizedJobs, jobIdMap } = migrateJobsSixDigitIds(merged, teamRecruiters);
+          // Sync any upgraded 6-digit jobId / recruiterId back to Firestore portal documents
+          normalizedJobs.forEach((nj) => {
+            if (nj.firebaseId) {
+              const fbSource = firebaseJobs.find((fj: any) => fj.id === nj.firebaseId);
+              const expectedApplyLink = `https://recruiter.spredone.in/apply?jobId=${nj.id}&recruiterId=${nj.recruiterId}`;
+              if (
+                fbSource &&
+                (String((fbSource as any).crmJobId) !== String(nj.id) ||
+                  String((fbSource as any).recruiterId || "") !== String(nj.recruiterId || "") ||
+                  fbSource.applyLink !== expectedApplyLink)
+              ) {
+                portalDb.updateJob(nj.firebaseId, {
+                  crmJobId: nj.id,
+                  recruiterId: nj.recruiterId,
+                  applyLink: expectedApplyLink
+                } as any).catch(() => {});
+              }
+            }
+          });
+          if (Object.keys(jobIdMap).length > 0) {
+            setCandidates((currCands) => {
+              let candChanged = false;
+              const remapped = currCands.map((c) => {
+                if (c.jobId !== undefined && jobIdMap[String(c.jobId)]) {
+                  candChanged = true;
+                  return { ...c, jobId: jobIdMap[String(c.jobId)] };
+                }
+                return c;
+              });
+              if (candChanged) {
+                try { localStorage.setItem("recruit_crm_candidates_v2", JSON.stringify(remapped)); } catch (_) {}
+              }
+              return candChanged ? remapped : currCands;
+            });
+          }
           try {
-            localStorage.setItem("recruit_crm_jobs_v2", JSON.stringify(merged));
+            localStorage.setItem("recruit_crm_jobs_v2", JSON.stringify(normalizedJobs));
           } catch(e) {}
-          return merged;
+          return normalizedJobs;
         });
       }
     }).catch(err => {
@@ -1099,15 +1259,33 @@ ${adminCompanyName || "Your Company Admin"} Network`);
         }
 
         if (config.teamRecruiters) {
-          setTeamRecruiters(config.teamRecruiters);
+          const { recruiters: migrated, changed, idMap } = migrateTeamRecruiters(config.teamRecruiters);
+          setTeamRecruiters(migrated);
           try {
-            localStorage.setItem("recruit_crm_team_recruiters_v2", JSON.stringify(config.teamRecruiters));
+            localStorage.setItem("recruit_crm_team_recruiters_v2", JSON.stringify(migrated));
+            if (changed) {
+              configDb.save({ teamRecruiters: migrated });
+              const currentLoggedId = localStorage.getItem("recruit_crm_logged_in_recruiter_id_v2");
+              if (currentLoggedId && idMap[currentLoggedId]) {
+                localStorage.setItem("recruit_crm_logged_in_recruiter_id_v2", idMap[currentLoggedId]);
+                setLoggedInRecruiterId(idMap[currentLoggedId]);
+              }
+            }
           } catch (e) {}
         } else {
           const localRecruiters = localStorage.getItem("recruit_crm_team_recruiters_v2");
           if (localRecruiters) {
             try {
-              setTeamRecruiters(JSON.parse(localRecruiters));
+              const { recruiters: migrated, changed, idMap } = migrateTeamRecruiters(JSON.parse(localRecruiters));
+              setTeamRecruiters(migrated);
+              if (changed) {
+                localStorage.setItem("recruit_crm_team_recruiters_v2", JSON.stringify(migrated));
+                const currentLoggedId = localStorage.getItem("recruit_crm_logged_in_recruiter_id_v2");
+                if (currentLoggedId && idMap[currentLoggedId]) {
+                  localStorage.setItem("recruit_crm_logged_in_recruiter_id_v2", idMap[currentLoggedId]);
+                  setLoggedInRecruiterId(idMap[currentLoggedId]);
+                }
+              }
             } catch (e) {}
           }
         }
@@ -1116,6 +1294,12 @@ ${adminCompanyName || "Your Company Admin"} Network`);
           setPendingRegistrations(config.pendingRegistrations);
           try {
             localStorage.setItem("recruit_crm_pending_registrations", JSON.stringify(config.pendingRegistrations));
+          } catch (e) {}
+        }
+        if ((config as any).recruiterFeedbacks) {
+          setRecruiterFeedbacks((config as any).recruiterFeedbacks);
+          try {
+            localStorage.setItem("recruit_crm_recruiter_feedback_v1", JSON.stringify((config as any).recruiterFeedbacks));
           } catch (e) {}
         } else {
           const localPending = localStorage.getItem("recruit_crm_pending_registrations");
@@ -1257,12 +1441,20 @@ ${adminCompanyName || "Your Company Admin"} Network`);
 
   // State Action Mutators
   const handleAddJob = (newJob: Job) => {
-    const jobWithAuthor = {
+    const validJobId = isValidSixDigitJobId(newJob.id) && !jobs.some(j => String(j.id) === String(newJob.id))
+      ? Number(newJob.id)
+      : generateUniqueSixDigitJobId(jobs.map(j => j.id));
+    const validRecId = isValidSixDigitRecruiterId(recruiter.id)
+      ? String(recruiter.id)
+      : resolveJobOwnerRecruiterId({ recruiterId: newJob.recruiterId, postedBy: recruiter.name }, teamRecruiters);
+
+    const jobWithAuthor: Job = {
       ...newJob,
+      id: validJobId,
       title: formatTitleCase(newJob.title),
       company: formatTitleCase(newJob.company),
       postedBy: recruiter.name,
-      recruiterId: recruiter.id
+      recruiterId: validRecId
     };
     syncJobs([jobWithAuthor, ...jobs]);
     
@@ -1648,32 +1840,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
           companyName={companyName}
           companyLogo={companyLogo}
         />
-        
-      {/* Welcome Modal for First-time Logins */}
-      {showWelcomeModal && loggedInRecruiter && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-300">
-          <div className="bg-white rounded-3xl w-full max-w-md shadow-2xl overflow-hidden animate-in zoom-in-95 duration-300 flex flex-col">
-            <div className="p-6 border-b border-slate-100 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="text-xl">✨</span>
-                <h3 className="font-extrabold text-slate-900 text-lg">Welcome to Recruit CRM</h3>
-              </div>
-            </div>
-            <div className="p-6 space-y-4">
-              <p className="text-sm text-slate-600">
-                You are logged in as <strong className="text-indigo-600">{loggedInRecruiter.name}</strong>.
-              </p>
-              <button
-                onClick={() => setShowWelcomeModal(false)}
-                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2.5 rounded-xl transition-colors cursor-pointer"
-              >
-                Get Started
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {sandboxControls}
+        {sandboxControls}
       </>
     );
   }
@@ -1747,7 +1914,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                     <button
                       onClick={() => handleNavigatePath(isAdminMode ? "/admin/dashboard" : "/recruiter/dashboard")}
                       className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                        currentView === "dashboard" ? "bg-indigo-600 text-white shadow" : "hover:bg-slate-800 text-slate-300"
+                        currentView === "dashboard" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
                       }`}
                     >
                       <LayoutDashboard className="w-4 h-4 text-indigo-300" /> Dashboard
@@ -1756,7 +1923,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                     <button
                       onClick={() => handleNavigatePath(isAdminMode ? "/admin/openings" : "/recruiter/openings")}
                       className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                        currentView === "jobs" || currentView === "ats-workspace" ? "bg-indigo-600 text-white shadow" : "hover:bg-slate-800 text-slate-300"
+                        currentView === "jobs" || currentView === "ats-workspace" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
                       }`}
                     >
                       <Briefcase className="w-4 h-4 text-indigo-300" /> Openings & ATS
@@ -1766,7 +1933,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                       <button
                         onClick={() => handleNavigatePath("/recruiter/talentpool")}
                         className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-3 transition-colors ${
-                          currentView === "talentpool" ? "bg-indigo-600 text-white shadow" : "hover:bg-slate-800 text-slate-300"
+                          currentView === "talentpool" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
                         }`}
                       >
                         <div className="flex items-center gap-3">
@@ -1782,7 +1949,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                       <button
                         onClick={() => handleNavigatePath(isAdminMode ? "/admin/centralpool" : "/recruiter/centralpool")}
                         className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-3 transition-colors ${
-                          currentView === "central-pool" ? "bg-emerald-600 text-white shadow" : "hover:bg-slate-800 text-slate-300"
+                          currentView === "central-pool" ? "bg-emerald-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
                         }`}
                       >
                         <div className="flex items-center gap-3">
@@ -1797,7 +1964,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                     <button
                       onClick={() => handleNavigatePath(isAdminMode ? "/admin/sharekit" : "/recruiter/sharekit")}
                       className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                        currentView === "sharekit" ? "bg-indigo-600 text-white shadow" : "hover:bg-slate-800 text-slate-300"
+                        currentView === "sharekit" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
                       }`}
                     >
                       <Share2 className="w-4 h-4 text-indigo-300" /> ShareKit
@@ -1809,7 +1976,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                         setIsMobileMenuOpen(false);
                       }}
                       className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                        currentView === "public-home" ? "bg-indigo-600 text-white shadow" : "hover:bg-slate-800 text-slate-300"
+                        currentView === "public-home" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
                       }`}
                     >
                       <Globe className="w-4 h-4 text-sky-400" /> Public Portal & Feeds
@@ -1819,7 +1986,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                       <button
                         onClick={() => handleNavigatePath("/admin/founder-console")}
                         className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                          currentView === "founder-console" ? "bg-indigo-600 text-white shadow" : "hover:bg-slate-800 text-slate-300"
+                          currentView === "founder-console" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
                         }`}
                       >
                         <Shield className="w-4 h-4 text-rose-400" /> Founder Console
@@ -1829,10 +1996,26 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                     <button
                       onClick={() => handleNavigatePath(isAdminMode ? "/admin/configuration" : "/recruiter/configuration")}
                       className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                        currentView === "settings" ? "bg-indigo-600 text-white shadow" : "hover:bg-slate-800 text-slate-300"
+                        currentView === "settings" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
                       }`}
                     >
                       <Settings className="w-4 h-4 text-indigo-300" /> Configuration
+                    </button>
+
+                    <button
+                      onClick={() => handleNavigatePath(isAdminMode ? "/admin/feedback" : "/recruiter/feedback")}
+                      className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-2 transition-colors ${
+                        currentView === "feedback" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
+                      }`}
+                    >
+                      <span className="flex items-center gap-3">
+                        <Mail className="w-4 h-4 text-indigo-300" /> {isAdminMode ? "Recruiter Feedback" : "Feedback"}
+                      </span>
+                      {unreadFeedbackCount > 0 && (
+                        <span className="bg-indigo-600 text-white text-[9px] font-black px-1.5 py-0.5 rounded-full">
+                          {unreadFeedbackCount}
+                        </span>
+                      )}
                     </button>
                   </nav>
                 </div>
@@ -1888,7 +2071,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
             )}
 
             {/* DESKTOP SIDEBAR (Hidden on mobile) */}
-            <aside className="hidden md:flex md:w-64 bg-slate-900 text-slate-300 flex-col justify-between py-6 px-4 md:sticky md:top-0 md:h-screen shrink-0 border-r border-slate-800 shadow-xl z-20">
+            <aside className="hidden md:flex md:w-64 bg-gradient-to-b from-[#131921] via-[#111827] to-[#0a0e14] text-white border-r border-white/10 shadow-2xl flex-col justify-between py-6 px-4 md:sticky md:top-0 md:h-screen shrink-0 border-r border-slate-800 shadow-xl z-20">
               <div>
                 {/* Brand Logo Header */}
                 <div className="flex items-center gap-3 px-3 mb-8">
@@ -1918,7 +2101,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                       handleNavigatePath(isAdminMode ? "/admin/dashboard" : "/recruiter/dashboard");
                     }}
                     className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                      currentView === "dashboard" ? "bg-indigo-600 text-white shadow" : "hover:bg-slate-800 text-slate-400 hover:text-white"
+                      currentView === "dashboard" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
                     }`}
                   >
                     <LayoutDashboard className="w-4 h-4" /> Dashboard
@@ -1929,7 +2112,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                       handleNavigatePath(isAdminMode ? "/admin/openings" : "/recruiter/openings");
                     }}
                     className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                      currentView === "jobs" || currentView === "ats-workspace" ? "bg-indigo-600 text-white shadow" : "hover:bg-slate-800 text-slate-400 hover:text-white"
+                      currentView === "jobs" || currentView === "ats-workspace" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
                     }`}
                   >
                     <Briefcase className="w-4 h-4" /> Openings & ATS
@@ -1942,7 +2125,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                         handleNavigatePath("/recruiter/talentpool");
                       }}
                       className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-3 transition-colors ${
-                        currentView === "talentpool" ? "bg-indigo-600 text-white shadow" : "hover:bg-slate-800 text-slate-400 hover:text-white"
+                        currentView === "talentpool" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
                       }`}
                     >
                       <div className="flex items-center gap-3">
@@ -1961,7 +2144,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                         handleNavigatePath(isAdminMode ? "/admin/centralpool" : "/recruiter/centralpool");
                       }}
                       className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-3 transition-colors ${
-                        currentView === "central-pool" ? "bg-emerald-600 text-white shadow" : "hover:bg-slate-800 text-slate-400 hover:text-white"
+                        currentView === "central-pool" ? "bg-emerald-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
                       }`}
                     >
                       <div className="flex items-center gap-3">
@@ -1978,7 +2161,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                       handleNavigatePath(isAdminMode ? "/admin/sharekit" : "/recruiter/sharekit");
                     }}
                     className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                      currentView === "sharekit" ? "bg-indigo-600 text-white shadow" : "hover:bg-slate-800 text-slate-400 hover:text-white"
+                      currentView === "sharekit" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
                     }`}
                   >
                     <Share2 className="w-4 h-4" /> ShareKit
@@ -1990,7 +2173,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                         handleNavigatePath("/admin/founder-console");
                       }}
                       className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                        currentView === "founder-console" ? "bg-indigo-600 text-white shadow" : "hover:bg-slate-800 text-slate-400 hover:text-white"
+                        currentView === "founder-console" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
                       }`}
                     >
                       <Shield className="w-4 h-4" /> Founder Console
@@ -2002,10 +2185,28 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                       handleNavigatePath(isAdminMode ? "/admin/configuration" : "/recruiter/configuration");
                     }}
                     className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                      currentView === "settings" ? "bg-indigo-600 text-white shadow" : "hover:bg-slate-800 text-slate-400 hover:text-white"
+                      currentView === "settings" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
                     }`}
                   >
                     <Settings className="w-4 h-4" /> Configuration
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      handleNavigatePath(isAdminMode ? "/admin/feedback" : "/recruiter/feedback");
+                    }}
+                    className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-2 transition-colors ${
+                      currentView === "feedback" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
+                    }`}
+                  >
+                    <span className="flex items-center gap-3">
+                      <Mail className="w-4 h-4" /> {isAdminMode ? "Recruiter Feedback" : "Feedback"}
+                    </span>
+                    {isAdminMode && recruiterFeedbacks.filter(f => f.status === "open").length > 0 && (
+                      <span className="bg-amber-500 text-white text-[9px] font-black px-1.5 py-0.5 rounded-full">
+                        {recruiterFeedbacks.filter(f => f.status === "open").length}
+                      </span>
+                    )}
                   </button>
                 </nav>
               </div>
@@ -2060,8 +2261,8 @@ ${adminCompanyName || "Your Company Admin"} Network`);
 
                 <div className="px-3 py-2 bg-slate-800/50 rounded-xl text-center border border-slate-800">
                   {isAdminMode ? (
-                    <span className="text-[10px] font-extrabold tracking-wider text-rose-400 uppercase flex items-center justify-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span> Founder Admin Control
+                    <span className="text-[10px] font-extrabold tracking-[0.14em] text-sky-300 uppercase flex items-center justify-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-none bg-sky-400"></span> Founder Console
                     </span>
                   ) : (
                     <span className="text-[10px] font-extrabold tracking-wider text-emerald-400 uppercase flex items-center justify-center gap-1.5">
@@ -2194,15 +2395,15 @@ ${adminCompanyName || "Your Company Admin"} Network`);
             <main className="flex-1 min-h-screen p-6 md:p-12 max-w-4xl mx-auto w-full flex flex-col justify-center space-y-8">
               <div className="text-center space-y-2 flex flex-col items-center">
                 {adminCompanyLogo ? (
-                  <div className="w-16 h-16 rounded-2xl bg-white flex items-center justify-center p-1 shadow-md overflow-hidden mb-4 border border-slate-100">
+                  <div className="w-20 h-20 rounded-2xl flex items-center justify-center shadow-md overflow-hidden mb-4">
                     <img src={adminCompanyLogo} alt="Corporate Logo" className="w-full h-full object-contain" referrerPolicy="no-referrer" />
                   </div>
                 ) : (
-                  <div className="w-12 h-12 rounded-2xl bg-indigo-600 flex items-center justify-center shadow-lg mb-4">
-                    <Briefcase className="w-6 h-6 text-white" />
+                  <div className="w-16 h-16 rounded-2xl bg-indigo-600 flex items-center justify-center shadow-lg mb-4">
+                    <Briefcase className="w-8 h-8 text-white" />
                   </div>
                 )}
-                <h1 className="text-3xl font-extrabold text-slate-900 tracking-tight">{adminCompanyName}</h1>
+                <h1 className="text-3xl font-extrabold text-slate-900 tracking-tight uppercase">{adminCompanyName}</h1>
                 <p className="text-sm font-bold text-indigo-600 uppercase tracking-widest">{adminCompanyName} Recruiter Portal</p>
                 <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
                   Connect your talent pipeline directly to our centralized pools and AI screening systems.
@@ -2228,12 +2429,14 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                             const phone = (form.elements.namedItem("regPhone") as HTMLInputElement).value.trim();
                             const designation = (form.elements.namedItem("regRole") as HTMLInputElement).value.trim();
                             const company = (form.elements.namedItem("regCompany") as HTMLInputElement).value.trim();
+                            const accountType = ((form.elements.namedItem("regAccountType") as HTMLSelectElement)?.value || "company") as "company" | "consultancy";
                             
                             const newRequest = {
                               id: `req-${Date.now()}`,
                               name: googleRegistrationPendingUser.name,
                               email: googleRegistrationPendingUser.email,
                               company,
+                              accountType,
                               designation,
                               phone,
                               date: new Date().toISOString().split("T")[0]
@@ -2246,7 +2449,19 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                           className="space-y-3"
                         >
                           <div>
-                            <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Company Name</label>
+                            <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Account Type</label>
+                            <select
+                              name="regAccountType"
+                              defaultValue="company"
+                              required
+                              className="w-full bg-white border border-indigo-100 rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-600"
+                            >
+                              <option value="company">Company</option>
+                              <option value="consultancy">Consultancy</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Company / Consultancy Name</label>
                             <input
                               name="regCompany"
                               type="text"
@@ -2494,6 +2709,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                       const email = (form.elements.namedItem("regEmail") as HTMLInputElement).value.trim();
                       const phone = (form.elements.namedItem("regPhone") as HTMLInputElement)?.value.trim() || "";
                       const company = (form.elements.namedItem("regCompany") as HTMLInputElement)?.value.trim() || "";
+                      const accountType = ((form.elements.namedItem("regAccountType") as HTMLSelectElement)?.value || "company") as "company" | "consultancy";
                       const designation = (form.elements.namedItem("regRole") as HTMLInputElement).value.trim();
                       const message = "Requested via manual registration form";
                       const password = (form.elements.namedItem("regPassword") as HTMLInputElement)?.value.trim();
@@ -2518,6 +2734,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                           name,
                           email,
                           phone,
+                          accountType,
                           company,
                           designation,
                           message,
@@ -2596,7 +2813,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Company Name</label>
+                        <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Company / Consultancy Name</label>
                         <input
                           name="regCompany"
                           type="text"
@@ -2604,6 +2821,19 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                           required
                           autoCapitalize="words" className="w-full bg-white border border-indigo-100 rounded-xl px-3 py-1.5 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-600 capitalize"
                         />
+                      </div>
+                      <div className="col-span-2">
+                        <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Account Type</label>
+                        <p className="text-[10px] text-slate-500 font-semibold mb-1">Are you hiring for yourself (Company) or hiring for someone else (Consultancy)?</p>
+                        <select
+                          name="regAccountType"
+                          defaultValue="company"
+                          required
+                          className="w-full bg-white border border-indigo-100 rounded-xl px-3 py-1.5 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-600"
+                        >
+                          <option value="company">Company (Hiring for yourself)</option>
+                          <option value="consultancy">Consultancy (Hiring for someone else)</option>
+                        </select>
                       </div>
                       <div>
                         <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Your Role</label>
@@ -2651,7 +2881,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
             <div className="bg-white rounded-2xl md:rounded-3xl border border-slate-200 p-2.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 shadow-sm animate-fade-in">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                  isAdminMode ? "bg-rose-50 border border-rose-100 text-rose-600" : "bg-emerald-50 border border-emerald-100 text-emerald-600"
+                  isAdminMode ? "bg-slate-900 border border-slate-900 text-white" : "bg-emerald-800 border border-emerald-900 text-white"
                 }`}>
                   {isAdminMode ? (
                     <Shield className="w-4 h-4" />
@@ -2661,15 +2891,19 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                 </div>
                 <div className="min-w-0">
                   <h4 className="text-xs font-extrabold text-slate-900 flex flex-wrap items-center gap-1.5 leading-tight">
-                    <span className="truncate">{isAdminMode ? "Founder Admin Portal Session" : "Secure Recruiter Portal Session"}</span>
+                    <span className="truncate">
+                      {isAdminMode
+                        ? "Founder Admin Portal Session"
+                        : ((loggedInRecruiter as any)?.accountType === "consultancy" ? "Spred One" : (recruiter.company || "Spred One"))}
+                    </span>
                     <span className={`text-[8px] font-black px-1.5 py-0.5 rounded uppercase tracking-wider shrink-0 whitespace-nowrap ${
-                      isAdminMode ? "bg-rose-50 text-rose-700 border border-rose-100" : "bg-emerald-50 text-emerald-700 border border-emerald-100"
+                      isAdminMode ? "bg-slate-900 text-white border border-slate-900" : "bg-emerald-800 text-white border border-emerald-900"
                     }`}>
-                      {isAdminMode ? "Global Master Control" : "Isolated Recruiter Session"}
+                      {isAdminMode ? "Master Access" : "Recruiter Session"}
                     </span>
                   </h4>
                   <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider mt-0.5 truncate">
-                    Logged In Operator: <span className="text-indigo-600 font-black">{recruiter.name} ({recruiter.designation})</span>
+                    Login as <span className="text-indigo-600 font-black">{formatTitleCase(recruiter.name)}</span>
                   </p>
                 </div>
               </div>
@@ -2681,8 +2915,8 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                   className="bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs rounded-xl px-2.5 py-1.5 sm:px-3 sm:py-2 border border-slate-200 transition-all focus:outline-none flex items-center gap-1.5 shadow-2xs relative cursor-pointer"
                   title="Job Response Notifications & Response Time"
                 >
-                  <Bell className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-indigo-600" />
-                  <span className="text-[10px] sm:text-[11px] font-extrabold">Job Responses</span>
+                  <Bell className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-700" />
+                  <span className="text-[10px] sm:text-[11px] font-extrabold">Today&apos;s Responses</span>
                   {(isAdminMode ? candidates : visibleCandidates).filter(c => !readNotificationIds.includes(c.id)).length > 0 && (
                     <span className="bg-rose-500 text-white text-[9px] font-black min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center border border-white animate-pulse">
                       {(isAdminMode ? candidates : visibleCandidates).filter(c => !readNotificationIds.includes(c.id)).length}
@@ -2701,11 +2935,6 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                   >
                     <LogOut className="w-3 h-3" /> Sign Out Portal
                   </button>
-                )}
-                {isAdminMode && (
-                  <span className="text-[9px] sm:text-[10px] font-extrabold text-rose-600 bg-rose-50 border border-rose-100 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-xl uppercase tracking-wider flex items-center gap-1 whitespace-nowrap">
-                    🟢 Systems Operational
-                  </span>
                 )}
               </div>
             </div>
@@ -2751,6 +2980,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                   setLogoPosition={handleUpdateLogoPosition}
                   recruiterCompany={isAdminMode ? companyName : recruiter.company}
                   recruiterName={recruiter.name}
+                  recruiterId={recruiter.id}
                 />
               )}
 
@@ -2828,53 +3058,53 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                     </div>
 
                     <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex items-center gap-4">
-                      <div className="p-3.5 rounded-xl bg-emerald-50 text-emerald-600">
+                      <div className="p-3.5 rounded-xl bg-emerald-700 text-white shadow-xs">
                         <Globe className="w-6 h-6" />
                       </div>
                       <div>
                         <span className="text-[10px] text-slate-400 font-extrabold uppercase tracking-wider block">Central Pool Status</span>
-                        <span className="text-xl font-extrabold text-emerald-700">{globalPoolEnabled ? "Open Search Enabled" : "Isolated Recruiter Views"}</span>
+                        <span className="text-xl font-extrabold text-emerald-800">{globalPoolEnabled ? "Open Search Enabled" : "Isolated Recruiter Views"}</span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Sub-navigation tabs inside Founder Console */}
-                  <div className="flex border-b border-slate-200 gap-6 text-sm overflow-x-auto whitespace-nowrap scrollbar-none pb-0.5">
+                  {/* Sub-navigation tabs inside Founder Console (Grid layout - no horizontal scroll) */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
                     <button
                       onClick={() => setFounderSubTab("directory")}
-                      className={`pb-2 capitalize font-bold transition-all cursor-pointer shrink-0 ${founderSubTab === "directory" ? "border-b-2 border-indigo-600 text-indigo-600" : "text-slate-500 hover:text-slate-700"}`}
+                      className={`p-3 rounded-xl border font-bold transition-all cursor-pointer text-left flex items-center gap-2 ${founderSubTab === "directory" ? "bg-indigo-600 border-indigo-600 text-white shadow-sm" : "bg-white border-slate-200 text-slate-600 hover:border-indigo-300 hover:text-slate-900"}`}
                     >
-                      🛡️ Recruiter Directory & Credentials Control
+                      <span>🛡️ Recruiter Directory &amp; Credentials</span>
                     </button>
                     <button
                       onClick={() => setFounderSubTab("portal")}
-                      className={`pb-2 capitalize font-bold transition-all cursor-pointer shrink-0 ${founderSubTab === "portal" ? "border-b-2 border-indigo-600 text-indigo-600" : "text-slate-500 hover:text-slate-700"}`}
+                      className={`p-3 rounded-xl border font-bold transition-all cursor-pointer text-left flex items-center gap-2 ${founderSubTab === "portal" ? "bg-indigo-600 border-indigo-600 text-white shadow-sm" : "bg-white border-slate-200 text-slate-600 hover:border-indigo-300 hover:text-slate-900"}`}
                     >
-                      🌐 Public Job Portal (Real-time Firestore)
+                      <span>🌐 Public Job Portal</span>
                     </button>
                     <button
                       onClick={() => setFounderSubTab("home-feed")}
-                      className={`pb-2 capitalize font-bold transition-all cursor-pointer shrink-0 ${founderSubTab === "home-feed" ? "border-b-2 border-indigo-600 text-indigo-600" : "text-slate-500 hover:text-slate-700"}`}
+                      className={`p-3 rounded-xl border font-bold transition-all cursor-pointer text-left flex items-center gap-2 ${founderSubTab === "home-feed" ? "bg-indigo-600 border-indigo-600 text-white shadow-sm" : "bg-white border-slate-200 text-slate-600 hover:border-indigo-300 hover:text-slate-900"}`}
                     >
-                      📰 Home Feed Moderation
+                      <span>📰 Home Feed Moderation</span>
                     </button>
                     <button
                       onClick={() => setFounderSubTab("community-feed")}
-                      className={`pb-2 capitalize font-bold transition-all cursor-pointer shrink-0 ${founderSubTab === "community-feed" ? "border-b-2 border-indigo-600 text-indigo-600" : "text-slate-500 hover:text-slate-700"}`}
+                      className={`p-3 rounded-xl border font-bold transition-all cursor-pointer text-left flex items-center gap-2 ${founderSubTab === "community-feed" ? "bg-indigo-600 border-indigo-600 text-white shadow-sm" : "bg-white border-slate-200 text-slate-600 hover:border-indigo-300 hover:text-slate-900"}`}
                     >
-                      💬 Community Feed Moderation
+                      <span>💬 Community Feed Moderation</span>
                     </button>
                     <button
                       onClick={() => setFounderSubTab("startup-feed")}
-                      className={`pb-2 capitalize font-bold transition-all cursor-pointer shrink-0 ${founderSubTab === "startup-feed" ? "border-b-2 border-indigo-600 text-indigo-600" : "text-slate-500 hover:text-slate-700"}`}
+                      className={`p-3 rounded-xl border font-bold transition-all cursor-pointer text-left flex items-center gap-2 ${founderSubTab === "startup-feed" ? "bg-indigo-600 border-indigo-600 text-white shadow-sm" : "bg-white border-slate-200 text-slate-600 hover:border-indigo-300 hover:text-slate-900"}`}
                     >
-                      🚀 Startup Feed (Spread One)
+                      <span>🚀 Startup Feed (Spread One)</span>
                     </button>
                     <button
                       onClick={() => setFounderSubTab("startup-communities")}
-                      className={`pb-2 capitalize font-bold transition-all cursor-pointer shrink-0 ${founderSubTab === "startup-communities" ? "border-b-2 border-indigo-600 text-indigo-600" : "text-slate-500 hover:text-slate-700"}`}
+                      className={`p-3 rounded-xl border font-bold transition-all cursor-pointer text-left flex items-center gap-2 ${founderSubTab === "startup-communities" ? "bg-indigo-600 border-indigo-600 text-white shadow-sm" : "bg-white border-slate-200 text-slate-600 hover:border-indigo-300 hover:text-slate-900"}`}
                     >
-                      🏢 Startup Communities
+                      <span>🏢 Startup Communities</span>
                     </button>
                   </div>
 
@@ -2982,21 +3212,31 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                         <div className="divide-y divide-slate-100">
                           {teamRecruiters.map((r) => {
                             return (
-                              <div key={r.id} className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/50 transition-colors">
+                              <div
+                                key={r.id}
+                                id={`recruiter-row-${r.id}`}
+                                className={`p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 transition-colors ${
+                                  highlightedRecruiterId === r.id ? "bg-indigo-50/70 ring-2 ring-indigo-500/30" : "hover:bg-slate-50/50"
+                                }`}
+                              >
                                 <div className="flex items-center gap-3">
                                   <div className={`w-10 h-10 rounded-full flex items-center justify-center text-xs font-black shadow-inner ${
-                                    r.status === "active" ? "bg-indigo-50 text-indigo-700 border border-indigo-100" : "bg-rose-50 text-rose-700 border border-rose-100"
+                                    r.status === "active" ? "bg-emerald-700 text-white border border-emerald-800" : "bg-red-800 text-white border border-red-900"
                                   }`}>
                                     {r.name.slice(0, 2).toUpperCase()}
                                   </div>
                                   <div className="space-y-0.5">
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex items-center gap-2 flex-wrap">
                                       <span className="font-extrabold text-slate-900 text-xs">{r.name}</span>
-                                      <span className={`text-[8px] font-black px-1.5 py-0.5 rounded uppercase tracking-wider ${
-                                        r.status === "active" ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"
+                                      <span className="text-[9px] font-black px-2 py-0.5 rounded bg-slate-800 text-white tracking-wider">ID: #{r.id}</span>
+                                      <span className={`text-[8px] font-black px-2 py-0.5 rounded uppercase tracking-wider ${
+                                        r.status === "active" ? "bg-emerald-700 text-white" : "bg-red-800 text-white"
                                       }`}>{r.status}</span>
                                     </div>
-                                    <p className="text-[11px] text-slate-500 font-semibold">{r.designation} · <span className="text-indigo-600">{r.email}</span></p>
+                                    <p className="text-[11px] text-slate-500 font-semibold">
+                                      {r.designation} · <span className="text-indigo-600">{r.email}</span>
+                                      {(r as any).phone ? <> · <span className="text-slate-700 font-bold">{(r as any).phone}</span></> : null}
+                                    </p>
                                     <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Joined: {r.joinedDate || "Pre-installed"}</p>
                                   </div>
                                 </div>
@@ -3010,13 +3250,29 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                                     }}
                                     className={`text-[10px] font-bold px-2.5 py-1.5 rounded-xl border flex items-center gap-1 transition-all cursor-pointer ${
                                       r.accessScope === "global"
-                                        ? "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100"
+                                        ? "bg-emerald-700 border-emerald-800 text-white hover:bg-emerald-800"
                                         : "bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100"
                                     }`}
                                   >
                                     <Globe className="w-3 h-3" />
                                     {r.accessScope === "global" ? "Central Pool: ON" : "Central Pool: OFF"}
                                   </button>
+
+                                  {/* Account Type Switcher (Company vs Consultancy) */}
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Type:</span>
+                                    <select
+                                      value={(r as any).accountType || "company"}
+                                      onChange={(e) => {
+                                        const updated = teamRecruiters.map(tr => tr.id === r.id ? { ...tr, accountType: e.target.value as "company" | "consultancy" } : tr);
+                                        handleUpdateTeamRecruiters(updated);
+                                      }}
+                                      className="border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-bold bg-white focus:outline-none"
+                                    >
+                                      <option value="company">Company</option>
+                                      <option value="consultancy">Consultancy</option>
+                                    </select>
+                                  </div>
 
                                   {/* Status Control Switcher */}
                                   <div className="flex items-center gap-1.5">
@@ -3102,7 +3358,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                                           }
                                         });
                                     }}
-                                    className="text-rose-600 hover:text-white hover:bg-rose-600 border border-rose-200 hover:border-transparent font-bold text-[10px] rounded-lg px-2 py-1.5 transition-all"
+                                    className="bg-red-800 hover:bg-red-900 text-white border border-red-900 font-bold text-[10px] rounded-lg px-2.5 py-1.5 transition-all cursor-pointer"
                                     title="Delete Recruiter"
                                   >
                                     Delete Account
@@ -3159,6 +3415,25 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                   onRestoreDefaultData={handleRestoreDefaultData}
                   onExportBackupData={handleExportBackupData}
                   onImportBackupData={handleImportBackupData}
+                />
+              )}
+
+              {currentView === "feedback" && (
+                <FeedbackView
+                  isAdminMode={isAdminMode}
+                  recruiter={recruiter}
+                  teamRecruiters={teamRecruiters}
+                  feedbacks={recruiterFeedbacks}
+                  onSaveFeedbacks={handleSaveFeedbacks}
+                  onOpenRecruiterDetails={(targetRecId) => {
+                    setHighlightedRecruiterId(targetRecId);
+                    setFounderSubTab("directory");
+                    handleNavigatePath("/admin/founder-console");
+                    setTimeout(() => {
+                      const el = document.getElementById(`recruiter-row-${targetRecId}`);
+                      if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+                    }, 150);
+                  }}
                 />
               )}
             </>
@@ -3557,6 +3832,36 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                 className="flex-1 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold transition-colors shadow-sm shadow-rose-600/20"
               >
                 Confirm
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Welcome Modal for First-time Recruiter Logins */}
+      {showWelcomeModal && loggedInRecruiter && !isAdminMode && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-300">
+          <div className="bg-white rounded-3xl w-full max-w-md shadow-2xl overflow-hidden animate-in zoom-in-95 duration-300 flex flex-col">
+            <div className="p-6 border-b border-slate-100 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="text-xl">✨</span>
+                <h3 className="font-extrabold text-slate-900 text-lg">Welcome to Recruit CRM</h3>
+              </div>
+            </div>
+            <div className="p-6 space-y-4">
+              <p className="text-sm text-slate-600">
+                You are logged in as <strong className="text-indigo-600">{loggedInRecruiter.name}</strong>.
+              </p>
+              <button
+                onClick={() => {
+                  if (loggedInRecruiter) {
+                    localStorage.setItem(`recruit_crm_welcome_shown_${loggedInRecruiter.id}`, "true");
+                  }
+                  setShowWelcomeModal(false);
+                }}
+                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2.5 rounded-xl transition-colors cursor-pointer"
+              >
+                Get Started
               </button>
             </div>
           </div>

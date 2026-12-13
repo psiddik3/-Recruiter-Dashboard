@@ -64,6 +64,22 @@ const THEMES: PostTheme[] = [
     textColor: "#0f172a",
     accentColor: "#4f46e5",
     logoBg: "rgba(15, 23, 42, 0.08)",
+  },
+  {
+    name: "Pure White (Black Text)",
+    gradientStart: "#ffffff",
+    gradientEnd: "#f8fafc",
+    textColor: "#0f172a",
+    accentColor: "#0f172a",
+    logoBg: "rgba(15, 23, 42, 0.08)",
+  },
+  {
+    name: "Pure Black (White Text)",
+    gradientStart: "#000000",
+    gradientEnd: "#09090b",
+    textColor: "#ffffff",
+    accentColor: "#ffffff",
+    logoBg: "rgba(255, 255, 255, 0.14)",
   }
 ];
 
@@ -96,6 +112,8 @@ export default function ShareKitView({ jobs, selectedJobId, onSelectJob, recruit
     const theme = THEMES[activeThemeIdx];
     
     const hiringColor = customHiringColor || (
+      selectedTemplate === "pure_black" ? "#ffffff" :
+      selectedTemplate === "pure_white" ? "#000000" :
       selectedTemplate === "minimalist_editorial" ? "#1e293b" :
       selectedTemplate === "retro_mono" ? "#10b981" :
       selectedTemplate === "neon_tech" ? "#f43f5e" :
@@ -105,6 +123,8 @@ export default function ShareKitView({ jobs, selectedJobId, onSelectJob, recruit
     );
 
     const companyColor = customCompanyColor || (
+      selectedTemplate === "pure_black" ? "#ffffff" :
+      selectedTemplate === "pure_white" ? "#000000" :
       selectedTemplate === "minimalist_editorial" ? "#475569" :
       selectedTemplate === "retro_mono" ? "#34d399" :
       selectedTemplate === "neon_tech" ? "#38bdf8" :
@@ -113,40 +133,47 @@ export default function ShareKitView({ jobs, selectedJobId, onSelectJob, recruit
     );
 
     const titleColor = customTitleColor || (
+      selectedTemplate === "pure_black" ? "#ffffff" :
+      selectedTemplate === "pure_white" ? "#000000" :
       selectedTemplate === "minimalist_editorial" ? "#0f172a" :
       selectedTemplate === "retro_mono" ? "#ffffff" :
       theme.textColor
     );
 
     const badgesColor = customBadgesColor || (
+      selectedTemplate === "pure_black" ? "#ffffff" :
+      selectedTemplate === "pure_white" ? "#000000" :
       selectedTemplate === "retro_mono" ? "#10b981" :
       selectedTemplate === "minimalist_editorial" ? "#1e293b" :
       theme.textColor
     );
 
     const badgesBg = customBadgesBg || (
+      selectedTemplate === "pure_black" ? "rgba(255, 255, 255, 0.14)" :
+      selectedTemplate === "pure_white" ? "rgba(0, 0, 0, 0.06)" :
       selectedTemplate === "retro_mono" ? "transparent" :
       selectedTemplate === "minimalist_editorial" ? "rgba(30, 41, 59, 0.08)" :
       "rgba(255, 255, 255, 0.16)"
     );
 
     const bulletsColor = customBulletsColor || (
+      selectedTemplate === "pure_black" ? "#ffffff" :
+      selectedTemplate === "pure_white" ? "#000000" :
       selectedTemplate === "minimalist_editorial" ? "#0f172a" :
       selectedTemplate === "retro_mono" ? "#10b981" :
       theme.textColor
     );
 
-    const bulletsIconColor = customBulletsIconColor || (
-      selectedTemplate === "retro_mono" ? "#10b981" :
-      selectedTemplate === "minimalist_editorial" ? "#d97706" :
-      theme.accentColor
-    );
+    const bulletsIconColor = customBulletsIconColor || bulletsColor;
 
     const footerColor = customFooterColor || (
+      selectedTemplate === "pure_black" ? "#ffffff" :
+      selectedTemplate === "pure_white" ? "#000000" :
+      selectedTemplate === "modern_bold" ? theme.textColor :
       selectedTemplate === "retro_mono" ? "#10b981" :
       selectedTemplate === "minimalist_editorial" ? "#1e293b" :
       selectedTemplate === "executive_classic" ? "#fbbf24" :
-      theme.accentColor || "#ffffff"
+      theme.textColor || "#ffffff"
     );
 
     return {
@@ -654,11 +681,19 @@ export default function ShareKitView({ jobs, selectedJobId, onSelectJob, recruit
 
     } else if (selectedTemplate === "gradient_wave") {
       // Fluid modern abstract card with soft organic curves
-      const grad = ctx.createLinearGradient(0, 0, width, height);
-      grad.addColorStop(0, theme.gradientStart);
+      if (selectedTemplate === "pure_black") {
+        ctx.fillStyle = "#000000";
+        ctx.fillRect(0, 0, width, height);
+      } else if (selectedTemplate === "pure_white") {
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, width, height);
+      } else {
+        const grad = ctx.createLinearGradient(0, 0, width, height);
+        grad.addColorStop(0, theme.gradientStart);
       grad.addColorStop(1, theme.gradientEnd);
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, width, height);
+      }
 
       // Overlapping fluid Bezier curves on the side
       ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
@@ -694,11 +729,19 @@ export default function ShareKitView({ jobs, selectedJobId, onSelectJob, recruit
 
     } else {
       // "modern_bold": Original clean card style, geometric patterns, no yellow bar
-      const grad = ctx.createLinearGradient(0, 0, width, height);
-      grad.addColorStop(0, theme.gradientStart);
+      if (selectedTemplate === "pure_black") {
+        ctx.fillStyle = "#000000";
+        ctx.fillRect(0, 0, width, height);
+      } else if (selectedTemplate === "pure_white") {
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, width, height);
+      } else {
+        const grad = ctx.createLinearGradient(0, 0, width, height);
+        grad.addColorStop(0, theme.gradientStart);
       grad.addColorStop(1, theme.gradientEnd);
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, width, height);
+      }
 
       // Geometric overlay rings
       ctx.fillStyle = "rgba(255, 255, 255, 0.04)";
@@ -721,7 +764,7 @@ export default function ShareKitView({ jobs, selectedJobId, onSelectJob, recruit
       "WE ARE HIRING"
     );
 
-    ctx.fillStyle = customHiringColor || theme.textColor;
+    ctx.fillStyle = getEffectiveColors().hiringColor;
     
     if (selectedTemplate === "minimalist_editorial") {
       ctx.fillStyle = customHiringColor || "#1e293b";
@@ -751,7 +794,7 @@ export default function ShareKitView({ jobs, selectedJobId, onSelectJob, recruit
       ctx.shadowBlur = 0; // reset glow
 
     } else if (selectedTemplate === "gradient_wave") {
-      ctx.fillStyle = customHiringColor || theme.accentColor;
+      ctx.fillStyle = getEffectiveColors().hiringColor;
       ctx.font = hiringFont;
       ctx.fillText(activeHiringText, hiringX, hiringY);
 
@@ -762,7 +805,7 @@ export default function ShareKitView({ jobs, selectedJobId, onSelectJob, recruit
 
     } else {
       // modern_bold: Draw text directly without any surrounding square box
-      ctx.fillStyle = customHiringColor || "#ffffff";
+      ctx.fillStyle = getEffectiveColors().hiringColor;
       ctx.font = isInsta ? `900 ${Math.round(56 * hiringScale)}px system-ui, sans-serif` : `900 ${Math.round(34 * hiringScale)}px system-ui, sans-serif`;
       ctx.fillText(activeHiringText, hiringX, hiringY);
     }
@@ -780,13 +823,7 @@ export default function ShareKitView({ jobs, selectedJobId, onSelectJob, recruit
 
     // 4. Draw Company Name
     ctx.shadowBlur = 0;
-    ctx.fillStyle = customCompanyColor || (
-      selectedTemplate === "minimalist_editorial" ? "#475569" :
-      selectedTemplate === "retro_mono" ? "#34d399" :
-      selectedTemplate === "neon_tech" ? "#38bdf8" :
-      selectedTemplate === "executive_classic" ? "#e2e8f0" :
-      theme.textColor
-    );
+    ctx.fillStyle = getEffectiveColors().companyColor;
 
     const companyText = selectedTemplate === "retro_mono" 
       ? `>> ORG: ${customCompany.toUpperCase()}` 
@@ -823,11 +860,7 @@ export default function ShareKitView({ jobs, selectedJobId, onSelectJob, recruit
     });
 
     // 5. Draw Job Title (with Wrap & Large fonts)
-    ctx.fillStyle = customTitleColor || (
-      (selectedTemplate === "minimalist_editorial") ? "#0f172a" 
-      : (selectedTemplate === "retro_mono") ? "#ffffff"
-      : theme.textColor
-    );
+    ctx.fillStyle = getEffectiveColors().titleColor;
                   
     ctx.font = (selectedTemplate === "minimalist_editorial") ? `bold italic ${titleFontSize}px Georgia, serif`
              : (selectedTemplate === "retro_mono") ? `bold ${titleFontSize}px monospace`
@@ -856,7 +889,7 @@ export default function ShareKitView({ jobs, selectedJobId, onSelectJob, recruit
     // 6. Draw Sub-badges (Location, Employment & Salary)
     
     // Draw location badge
-    const locText = `📍 ${customLocation}  |  ${selectedJob?.employment || "Full-time"}`;
+    const locText = `⌖ ${customLocation}  |  ${selectedJob?.employment || "Full-time"}`;
     ctx.font = badgeFont;
     const locWidth = ctx.measureText(locText).width + (isInsta ? 40 : 30);
     
@@ -873,21 +906,19 @@ export default function ShareKitView({ jobs, selectedJobId, onSelectJob, recruit
       ctx.beginPath();
       ctx.roundRect(badgesX, badgesY, locWidth, isInsta ? 52 : 38, 12);
       ctx.fill();
-      ctx.fillStyle = customBadgesColor || (
-        (selectedTemplate === "minimalist_editorial") ? "#1e293b" : theme.textColor
-      );
+      ctx.fillStyle = getEffectiveColors().badgesColor;
       ctx.fillText(locText, badgesX + (isInsta ? 20 : 15), badgesY + (isInsta ? 35 : 26));
     }
 
     // Draw salary badge next to it
-    const salText = `💰 ${customSalary}`;
+    const salText = `₹ ${customSalary}`;
     const salWidth = ctx.measureText(salText).width + (isInsta ? 40 : 30);
     const salX = badgesX + locWidth + (isInsta ? 24 : 15);
     
     if (selectedTemplate === "retro_mono") {
       ctx.strokeStyle = customBadgesColor || "#10b981";
       ctx.strokeRect(salX, badgesY, salWidth, isInsta ? 52 : 38);
-      ctx.fillStyle = customBadgesColor || "#ffffff";
+      ctx.fillStyle = getEffectiveColors().badgesColor;
       ctx.fillText(salText, salX + 15, badgesY + (isInsta ? 35 : 25));
     } else {
       ctx.fillStyle = customBadgesBg || (
@@ -896,9 +927,7 @@ export default function ShareKitView({ jobs, selectedJobId, onSelectJob, recruit
       ctx.beginPath();
       ctx.roundRect(salX, badgesY, salWidth, isInsta ? 52 : 38, 12);
       ctx.fill();
-      ctx.fillStyle = customBadgesColor || (
-        (selectedTemplate === "minimalist_editorial") ? "#b45309" : theme.accentColor
-      );
+      ctx.fillStyle = getEffectiveColors().badgesColor;
       ctx.fillText(salText, salX + (isInsta ? 20 : 15), badgesY + (isInsta ? 35 : 26));
     }
 
@@ -914,11 +943,7 @@ export default function ShareKitView({ jobs, selectedJobId, onSelectJob, recruit
     });
 
     // 7. Draw Bullet Highlight Points (Fill the space completely!)
-    ctx.fillStyle = customBulletsColor || (
-      (selectedTemplate === "minimalist_editorial") ? "#0f172a" 
-      : (selectedTemplate === "retro_mono") ? "#10b981" 
-      : theme.textColor
-    );
+    ctx.fillStyle = getEffectiveColors().bulletsColor;
                   
     ctx.font = (selectedTemplate === "minimalist_editorial") ? `bold ${Math.round(26 * bulletsScale)}px Georgia, serif`
              : (selectedTemplate === "retro_mono") ? `bold ${Math.round(24 * bulletsScale)}px monospace`
@@ -943,15 +968,11 @@ export default function ShareKitView({ jobs, selectedJobId, onSelectJob, recruit
         ctx.fillStyle = customBulletsIconColor || "#d97706";
         ctx.fillText(customBulletsIcon || "◈", bulletsX, bulletY);
       } else {
-        ctx.fillStyle = customBulletsIconColor || theme.accentColor;
+        ctx.fillStyle = getEffectiveColors().bulletsIconColor;
         ctx.fillText(customBulletsIcon || "✦", bulletsX, bulletY);
       }
 
-      ctx.fillStyle = customBulletsColor || (
-        (selectedTemplate === "minimalist_editorial") ? "#334155" 
-        : (selectedTemplate === "retro_mono") ? "#e2e8f0"
-        : theme.textColor
-      );
+      ctx.fillStyle = getEffectiveColors().bulletsColor;
                     
       ctx.fillText(point, bulletsX + (isInsta ? 40 : 30), bulletY);
 
@@ -973,20 +994,15 @@ export default function ShareKitView({ jobs, selectedJobId, onSelectJob, recruit
     // 8. Footer Contacts (Background Box & CTA note removed as requested)
     let contactText = "";
     if (contactEmail && contactPhone) {
-      contactText = `📧 ${contactEmail}  |  📞 ${contactPhone}`;
+      contactText = `✉ ${contactEmail}  |  ☎ ${contactPhone}`;
     } else if (contactEmail) {
-      contactText = `📧 ${contactEmail}`;
+      contactText = `✉ ${contactEmail}`;
     } else if (contactPhone) {
-      contactText = `📞 ${contactPhone}`;
+      contactText = `☎ ${contactPhone}`;
     }
     
     if (contactText) {
-      ctx.fillStyle = customFooterColor || (
-        (selectedTemplate === "retro_mono") ? "#10b981"
-        : (selectedTemplate === "minimalist_editorial") ? "#1e293b" // dark slate on light cream
-        : (selectedTemplate === "executive_classic") ? "#fbbf24"     // gold
-        : theme.accentColor || "#ffffff" // template accent or fallback
-      );
+      ctx.fillStyle = getEffectiveColors().footerColor;
       ctx.font = (selectedTemplate === "retro_mono") ? `bold ${Math.round(20 * recruiterScale)}px monospace` : contactFont;
       ctx.textAlign = "center";
       
@@ -1407,11 +1423,11 @@ export default function ShareKitView({ jobs, selectedJobId, onSelectJob, recruit
                 <div className="grid grid-cols-2 gap-2">
                   {[
                     { id: "modern_bold", label: "Modern Bold" },
-                    { id: "minimalist_editorial", label: "Editorial Serif" },
                     { id: "retro_mono", label: "Terminal Mono" },
-                    { id: "neon_tech", label: "Cyber Neon Glow" },
-                    { id: "gradient_wave", label: "Fluid Abstract" },
-                    { id: "executive_classic", label: "Executive Gold" }
+                    { id: "pure_black", label: "Pure Black" },
+                    { id: "pure_white", label: "Pure White" },
+                    { id: "minimalist_editorial", label: "Executive Split" },
+                    { id: "executive_classic", label: "Obsidian Glass" }
                   ].map((tpl) => (
                     <button
                       key={tpl.id}

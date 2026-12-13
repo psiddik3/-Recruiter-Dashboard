@@ -316,17 +316,17 @@ export default function StartupCommunityManager() {
               )}
               <div className="absolute top-3 right-3">
                 {comm.status === "approved" && (
-                  <span className="inline-flex items-center gap-1 bg-emerald-500 text-white px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider shadow">
+                  <span className="inline-flex items-center gap-1 bg-emerald-800 text-white px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider shadow">
                     <CheckCircle2 className="w-3 h-3 text-white" /> Live
                   </span>
                 )}
                 {comm.status === "pending" && (
-                  <span className="inline-flex items-center gap-1 bg-amber-500 text-white px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider shadow animate-pulse">
+                  <span className="inline-flex items-center gap-1 bg-amber-600 text-white px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider shadow animate-pulse">
                     <Lock className="w-3 h-3 text-white" /> Pending
                   </span>
                 )}
                 {comm.status === "revoked" && (
-                  <span className="inline-flex items-center gap-1 bg-rose-500 text-white px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider shadow">
+                  <span className="inline-flex items-center gap-1 bg-red-800 text-white px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider shadow">
                     <XCircle className="w-3 h-3 text-white" /> Revoked
                   </span>
                 )}
@@ -407,7 +407,7 @@ export default function StartupCommunityManager() {
                   e.stopPropagation();
                   handleDeleteCommunity(comm);
                 }}
-                className="w-9 h-9 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 flex items-center justify-center transition-colors cursor-pointer"
+                className="w-9 h-9 rounded-xl bg-red-800 hover:bg-red-900 text-white flex items-center justify-center transition-colors cursor-pointer"
                 title="Delete Community"
               >
                 <Trash2 className="w-4 h-4" />

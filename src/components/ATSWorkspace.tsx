@@ -579,7 +579,7 @@ export default function ATSWorkspace({
                           </div>
                         )}
                         {/* Status Green Indicator Dot */}
-                        <div className="absolute -bottom-0.5 -right-0.5 w-3 h-3 sm:w-3.5 sm:h-3.5 bg-emerald-500 rounded-full border-2 border-white" title="Active Candidate" />
+                        <div className="absolute -bottom-0.5 -right-0.5 w-3 h-3 sm:w-3.5 sm:h-3.5 bg-emerald-800 rounded-full border-2 border-white" title="Active Candidate" />
                       </div>
 
                       <div className="space-y-1 flex-1 min-w-0">
@@ -671,7 +671,7 @@ export default function ATSWorkspace({
                           <div 
                             className={`h-full rounded-full transition-all duration-500 ${
                               (c.ats?.score || 0) >= 80 ? "bg-indigo-500" :
-                              (c.ats?.score || 0) >= 60 ? "bg-emerald-500" :
+                              (c.ats?.score || 0) >= 60 ? "bg-emerald-800" :
                               "bg-amber-500"
                             }`}
                             style={{ width: `${c.ats?.score || 0}%` }}

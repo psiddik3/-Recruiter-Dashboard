@@ -5,6 +5,7 @@ import {
   Database, RotateCcw, Download, Upload, RefreshCw
 } from "lucide-react";
 import { Recruiter, EmailTemplate } from "../types";
+import { DEFAULT_PRIMARY_RECRUITER_ID, generateUniqueRecruiterId, migrateTeamRecruiters } from "../lib/recruiterId";
 
 const PRESET_LOGOS = [
   { name: "Teal Circle", url: "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' fill='%230f766e'><rect width='100' height='100' rx='20'/><circle cx='50' cy='50' r='25' fill='white'/><circle cx='50' cy='50' r='12' fill='%230f766e'/></svg>" },
@@ -69,7 +70,7 @@ export default function SettingsView({
   const [company, setCompany] = useState(recruiter.company);
   const [designation, setDesignation] = useState(recruiter.designation);
   const [hiringTarget, setHiringTarget] = useState(recruiter.hiringTarget || "");
-  const [password, setPassword] = useState(recruiter.password || "password123");
+  const [password, setPassword] = useState(recruiter.password || "");
   const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
 
@@ -80,7 +81,7 @@ export default function SettingsView({
     setCompany(recruiter.company);
     setDesignation(recruiter.designation);
     setHiringTarget(recruiter.hiringTarget || "");
-    setPassword(recruiter.password || "password123");
+    setPassword(recruiter.password || "");
   }, [recruiter]);
 
   const [activeTab, setActiveTab] = useState<"profile" | "emails" | "admin">("profile");
@@ -97,13 +98,21 @@ export default function SettingsView({
     joinedDate: string;
   }>>(() => {
     const saved = localStorage.getItem("recruit_crm_team_recruiters");
-    if (saved) return JSON.parse(saved);
+    if (saved) {
+      try {
+        const { recruiters: migrated, changed } = migrateTeamRecruiters(JSON.parse(saved));
+        if (changed) {
+          try { localStorage.setItem("recruit_crm_team_recruiters", JSON.stringify(migrated)); } catch (e) {}
+        }
+        return migrated;
+      } catch (e) {}
+    }
     return [
-      { id: "1", name: "Rahul Sharma", email: "rahul@company.com", designation: "Senior Recruiting Director", sourcedCount: 1542, accessScope: "global", status: "active", joinedDate: "2025-01-15" },
-      { id: "2", name: "Sarah Jenkins", email: "sarah.j@company.com", designation: "Technical Sourcer", sourcedCount: 843, accessScope: "local", status: "active", joinedDate: "2025-06-10" },
-      { id: "3", name: "David Miller", email: "david.m@company.com", designation: "HR Recruiter", sourcedCount: 254, accessScope: "local", status: "active", joinedDate: "2025-11-01" },
-      { id: "4", name: "Amit Mishra", email: "amit.m@company.com", designation: "Campus Recruiting Lead", sourcedCount: 612, accessScope: "global", status: "active", joinedDate: "2025-03-22" },
-      { id: "5", name: "Siddharth", email: "siddharth@company.com", designation: "Talent Acquisition Partner", sourcedCount: 389, accessScope: "local", status: "active", joinedDate: "2025-08-01" }
+      { id: "482915", name: "Rahul Sharma", email: "rahul@company.com", designation: "Senior Recruiting Director", sourcedCount: 1542, accessScope: "global", status: "active", joinedDate: "2025-01-15" },
+      { id: "639204", name: "Sarah Jenkins", email: "sarah.j@company.com", designation: "Technical Sourcer", sourcedCount: 843, accessScope: "local", status: "active", joinedDate: "2025-06-10" },
+      { id: "715832", name: "David Miller", email: "david.m@company.com", designation: "HR Recruiter", sourcedCount: 254, accessScope: "local", status: "active", joinedDate: "2025-11-01" },
+      { id: "924618", name: "Amit Mishra", email: "amit.m@company.com", designation: "Campus Recruiting Lead", sourcedCount: 612, accessScope: "global", status: "active", joinedDate: "2025-03-22" },
+      { id: DEFAULT_PRIMARY_RECRUITER_ID, name: "Siddharth", email: "siddharth@company.com", designation: "Talent Acquisition Partner", sourcedCount: 389, accessScope: "local", status: "active", joinedDate: "2025-08-01" }
     ];
   });
 
@@ -345,40 +354,47 @@ export default function SettingsView({
                   />
                 <p className="text-[10px] text-slate-400 mt-1 font-semibold">Recruiter phone number displayed to candidates if toggled on.</p>
               </div>
+              {!isFounderMode && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Company Name</label>
+                  <input autoCapitalize="words"
+                      type="text"
+                      value={company}
+                      onChange={(e) => setCompany(e.target.value)}
+                      className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs focus:ring-2 focus:ring-indigo-500/10 focus:border-indigo-500 bg-slate-50/30 capitalize"
+                    />
+                </div>
+              )}
+            </div>
+
+            {!isFounderMode && (
+              <>
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Designation</label>
+                  <input autoCapitalize="words"
+                      type="text"
+                      value={designation}
+                      onChange={(e) => setDesignation(e.target.value)}
+                      className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs focus:ring-2 focus:ring-indigo-500/10 focus:border-indigo-500 bg-slate-50/30 capitalize"
+                    />
+                </div>
+                
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Monthly Hiring Target</label>
+                  <input 
+                      type="text"
+                      placeholder="e.g. 5 hires / month"
+                      value={hiringTarget}
+                      onChange={(e) => setHiringTarget(e.target.value)}
+                      className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs focus:ring-2 focus:ring-indigo-500/10 focus:border-indigo-500 bg-slate-50/30"
+                    />
+                </div>
+              </>
+            )}
+
+            {!isFounderMode && (
               <div>
-                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Company Name</label>
-                <input autoCapitalize="words"
-                    type="text"
-                    value={company}
-                    onChange={(e) => setCompany(e.target.value)}
-                    className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs focus:ring-2 focus:ring-indigo-500/10 focus:border-indigo-500 bg-slate-50/30 capitalize"
-                  />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Designation</label>
-              <input autoCapitalize="words"
-                  type="text"
-                  value={designation}
-                  onChange={(e) => setDesignation(e.target.value)}
-                  className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs focus:ring-2 focus:ring-indigo-500/10 focus:border-indigo-500 bg-slate-50/30 capitalize"
-                />
-            </div>
-            
-            <div>
-              <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Monthly Hiring Target</label>
-              <input 
-                  type="text"
-                  placeholder="e.g. 5 hires / month"
-                  value={hiringTarget}
-                  onChange={(e) => setHiringTarget(e.target.value)}
-                  className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs focus:ring-2 focus:ring-indigo-500/10 focus:border-indigo-500 bg-slate-50/30"
-                />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Portal Password</label>
+                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Portal Password</label>
               {isFounderMode ? (
                 <div className="relative">
                   <input
@@ -410,6 +426,7 @@ export default function SettingsView({
               )}
               <p className="text-[10px] text-slate-400 mt-1 font-semibold">Keep this secure. Changing this password will update your portal logins in real time.</p>
             </div>
+            )}
 
             {/* Brand Logo & Corporate Configuration */}
             <div className="border-t border-slate-100 pt-5 space-y-4">
@@ -792,10 +809,11 @@ export default function SettingsView({
                         {r.name.slice(0, 2).toUpperCase()}
                       </div>
                       <div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <h4 className="text-xs font-bold text-slate-800">{r.name}</h4>
-                          <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded border uppercase tracking-wider ${
-                            r.status === "active" ? "bg-emerald-50 text-emerald-700 border-emerald-100" : "bg-amber-50 text-amber-700 border-amber-100"
+                          <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-slate-800 text-white">ID: #{r.id}</span>
+                          <span className={`text-[9px] font-extrabold px-2 py-0.5 rounded border uppercase tracking-wider ${
+                            r.status === "active" ? "bg-emerald-700 text-white border-emerald-800" : "bg-red-800 text-white border-red-900"
                           }`}>
                             {r.status}
                           </span>
@@ -822,7 +840,7 @@ export default function SettingsView({
                         }}
                         className={`text-[10px] font-bold px-2.5 py-1.5 rounded-xl border flex items-center gap-1 transition-all cursor-pointer ${
                           r.accessScope === "global"
-                            ? "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100/60"
+                            ? "bg-emerald-700 border-emerald-800 text-white hover:bg-emerald-800"
                             : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
                         }`}
                         title={r.accessScope === "global" ? "Can search all candidate pools globally via Central Pool" : "Restricted only to candidate profiles they created"}
@@ -913,7 +931,7 @@ export default function SettingsView({
                   if (!inviteName || !inviteEmail || !inviteDesignation) return;
 
                   const newTM = {
-                    id: String(Date.now()),
+                    id: generateUniqueRecruiterId(teamRecruiters.map((r) => r.id)),
                     name: inviteName,
                     email: inviteEmail,
                     designation: inviteDesignation,

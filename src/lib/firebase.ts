@@ -322,8 +322,8 @@ export const portalDb = {
       applyLink: applyPath,
       externalApplyUrl: data.externalApplyUrl || null,
       crmJobId: data.id,
-      durationDays: data.durationDays || 15,
-      expiresAt: data.expiresAt || new Date(Date.now() + (data.durationDays || 15) * 24 * 60 * 60 * 1000).toISOString(),
+      durationDays: data.durationDays || 30,
+      expiresAt: data.expiresAt || new Date(Date.now() + (data.durationDays || 30) * 24 * 60 * 60 * 1000).toISOString(),
       status: "approved", // Automatically active jobs in CRM are approved in portal
       screeningQuestions: data.screeningQuestions && data.screeningQuestions.length > 0 ? data.screeningQuestions : null,
       createdAt: new Date().toISOString(),

@@ -365,7 +365,7 @@ export default function CommunityFeedManager() {
                   <button
                     type="button"
                     onClick={() => handleToggleDraft(post)}
-                    className={`text-xs font-bold px-3 py-2 rounded-xl border transition-all cursor-pointer flex items-center gap-1.5 ${isDraft ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100' : 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'}`}
+                    className={`text-xs font-bold px-3 py-2 rounded-xl border transition-all cursor-pointer flex items-center gap-1.5 ${isDraft ? 'bg-emerald-700 text-white border-emerald-800 hover:bg-emerald-800' : 'bg-amber-600 text-white border-amber-700 hover:bg-amber-700'}`}
                     title={isDraft ? "Publish this topic to public community feed" : "Draft and hide this topic from community feed"}
                   >
                     <FileText className="w-3.5 h-3.5" />
@@ -375,10 +375,10 @@ export default function CommunityFeedManager() {
                   <button
                     type="button"
                     onClick={() => handleDeletePost(post)}
-                    className="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold px-3 py-2 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs"
+                    className="bg-red-800 hover:bg-red-900 text-white border border-red-900 text-xs font-bold px-3 py-2 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs"
                     title="Delete question permanently from community feed"
                   >
-                    <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                    <Trash2 className="w-3.5 h-3.5 text-red-100" />
                     Delete Question
                   </button>
                 </div>

@@ -8,3 +8,11 @@
     font-size: 16px !important;
   }
 }
+
+/* Ensure job descriptions and content editors always use Recruit CRM's standard font */
+[contenteditable],
+[contenteditable] *,
+.job-description-content,
+.job-description-content * {
+  font-family: inherit !important;
+}
