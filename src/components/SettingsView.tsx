@@ -186,41 +186,51 @@ export default function SettingsView({
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const img = new Image();
-        img.onload = () => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const img = new Image();
+      img.onload = () => {
+        try {
           const canvas = document.createElement("canvas");
-          const MAX_WIDTH = 256;
-          const MAX_HEIGHT = 256;
+          const MAX_SIZE = 160;
           let width = img.width;
           let height = img.height;
 
           if (width > height) {
-            if (width > MAX_WIDTH) {
-              height *= MAX_WIDTH / width;
-              width = MAX_WIDTH;
+            if (width > MAX_SIZE) {
+              height = Math.round((height * MAX_SIZE) / width);
+              width = MAX_SIZE;
             }
-          } else {
-            if (height > MAX_HEIGHT) {
-              width *= MAX_HEIGHT / height;
-              height = MAX_HEIGHT;
-            }
+          } else if (height > MAX_SIZE) {
+            width = Math.round((width * MAX_SIZE) / height);
+            height = MAX_SIZE;
           }
-          canvas.width = width;
-          canvas.height = height;
+          canvas.width = Math.max(1, width);
+          canvas.height = Math.max(1, height);
           const ctx = canvas.getContext("2d");
           if (ctx) {
-            ctx.drawImage(img, 0, 0, width, height);
-            const resizedLogo = canvas.toDataURL("image/png", 0.8);
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            const resizedLogo = canvas.toDataURL("image/jpeg", 0.78);
             handleUpdateLogo(resizedLogo);
+            setSaveMessage({ text: "Company logo uploaded and saved!", type: "success" });
+            setTimeout(() => setSaveMessage({ text: "", type: "" }), 3000);
           }
-        };
-        img.src = reader.result as string;
+        } catch (err) {
+          console.error("Logo processing error:", err);
+          setSaveMessage({ text: "Could not process image. Please try a JPG or PNG file.", type: "error" });
+          setTimeout(() => setSaveMessage({ text: "", type: "" }), 4000);
+        }
       };
-      reader.readAsDataURL(file);
-    }
+      img.onerror = () => {
+        setSaveMessage({ text: "Invalid image file. Please upload a valid PNG, JPG, or WebP logo.", type: "error" });
+        setTimeout(() => setSaveMessage({ text: "", type: "" }), 4000);
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleAddTemplate = (e: React.FormEvent) => {

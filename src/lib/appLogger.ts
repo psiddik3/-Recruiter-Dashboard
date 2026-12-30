@@ -35,12 +35,20 @@ export function clearLocalAppLogs(): void {
   } catch {}
 }
 
+let lastFirestoreWriteAt = 0;
+
 /**
  * Non-blocking structured logger for Recruit CRM.
- * Writes immediately to a local ring buffer and persists asynchronously to Firestore `app_logs`.
- * Never throws or blocks UI interactions.
+ * Writes immediately to a local ring buffer and persists throttled, non-error events
+ * to Firestore only when authenticated (preventing quota exhaustion or error feedback loops).
  */
 export function logAppEvent(input: Omit<AppLogEntry, "id" | "timestamp">): void {
+  const detailsText = String(input.details || "");
+  // Never create recursive loops from Firebase permission or quota errors
+  if (/permission-denied|resource-exhausted|Quota exceeded|Missing or insufficient permissions/i.test(detailsText)) {
+    return;
+  }
+
   const entry: AppLogEntry = {
     id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     timestamp: new Date().toISOString(),
@@ -56,8 +64,14 @@ export function logAppEvent(input: Omit<AppLogEntry, "id" | "timestamp">): void 
     } catch {}
   }
 
+  // Throttle Firestore log writes (max 1 per 5 seconds) and only write when signed in
+  const now = Date.now();
+  if (now - lastFirestoreWriteAt < 5000) return;
+  lastFirestoreWriteAt = now;
+
   import("./firebase")
-    .then(({ appLogsDb }) => {
+    .then(({ appLogsDb, auth }) => {
+      if (!auth?.currentUser) return;
       appLogsDb?.writeLog(entry).catch(() => {});
     })
     .catch(() => {});

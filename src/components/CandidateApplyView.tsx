@@ -81,59 +81,73 @@ export default function CandidateApplyView({
   React.useEffect(() => {
     if (qJobId && !jobs.some(j => String(j.id) === String(qJobId) || String(j.firebaseId) === String(qJobId))) {
       setIsFetchingDirectJob(true);
-      portalDb.loadAll().then(fbJobs => {
-        const mappedFbJobs = fbJobs.map((fj: any, idx: number) => {
-          let numId = fj.crmJobId ? Number(fj.crmJobId) : (fj.id ? parseInt(fj.id.replace(/\D/g, "").slice(-8)) || (9000 + idx) : (9000 + idx));
-          if (fj.applyLink && fj.applyLink.includes("jobId=")) {
-            const m = fj.applyLink.match(/jobId=(\d+)/);
-            if (m && m[1]) numId = parseInt(m[1], 10);
+      const resolveSingleJob = (m: any, resolvedId: number, resolvedRecId?: string) => {
+        const recoveredExternalUrl = m.externalApplyUrl ||
+          (m.applyLink && !m.applyLink.includes("recruiter.spredone.in") && !m.applyLink.includes("jobId=") && m.applyLink.startsWith("http") ? m.applyLink : undefined);
+        setDirectFetchedJob({
+          id: resolvedId,
+          firebaseId: m.id,
+          title: m.title,
+          company: m.company,
+          dept: m.industry || "Engineering",
+          employment: (m.jobType === "Part Time" ? "Part-time" : m.jobType === "Contract" ? "Contract" : m.jobType === "Internship" ? "Internship" : "Full-time") as any,
+          location: m.location || "Remote",
+          salary: m.salary || "Not Disclosed",
+          experience: m.experience || "0-1 yr",
+          skills: typeof m.skills === "string" ? m.skills.split(",").map((s: string) => s.trim()).filter(Boolean) : (m.skills || []),
+          description: m.description !== undefined ? m.description : "",
+          benefits: m.benefits || "Standard corporate benefits package",
+          deadline: m.lastDate || "",
+          status: m.status === "rejected" || m.status === "closed" ? "closed" : "active",
+          postedBy: m.postedBy || "Recruitment Team",
+          recruiterId: resolvedRecId || m.recruiterId,
+          createdAt: m.createdAt || new Date().toISOString(),
+          expiresAt: m.expiresAt,
+          durationDays: m.durationDays || 30,
+          screeningQuestions: m.screeningQuestions,
+          views: 100,
+          applications: 0,
+          conversion: "0.0%",
+          externalApplyUrl: recoveredExternalUrl
+        });
+      };
+
+      (async () => {
+        try {
+          // Fast path: 1-doc Firestore lookup by crmJobId or docId (~150ms)
+          const single = await portalDb.findByJobId(qJobId);
+          if (single) {
+            const numId = (single as any).crmJobId ? Number((single as any).crmJobId) : (Number(qJobId) || 9000);
+            resolveSingleJob(single, numId, (single as any).recruiterId);
+            return;
           }
-          return { raw: fj, id: numId, recruiterId: fj.recruiterId, postedBy: fj.postedBy };
-        });
-        const { jobs: migratedFb } = migrateJobsSixDigitIds(mappedFbJobs, teamRecruiters);
-        const matchIdx = migratedFb.findIndex((mf, i) => {
-          const orig = mappedFbJobs[i];
-          return String(mf.id) === String(qJobId) || String(orig.raw.id) === String(qJobId) || String((orig.raw as any).crmJobId) === String(qJobId);
-        });
-        if (matchIdx >= 0) {
-          const migratedItem = migratedFb[matchIdx];
-          const m = mappedFbJobs[matchIdx].raw as any;
-          const recoveredExternalUrl = m.externalApplyUrl || 
-            (m.applyLink && !m.applyLink.includes("recruiter.spredone.in") && !m.applyLink.includes("jobId=") && m.applyLink.startsWith("http") ? m.applyLink : undefined);
-          setDirectFetchedJob({
-            id: migratedItem.id,
-            firebaseId: m.id,
-            title: m.title,
-            company: m.company,
-            dept: m.industry || "Engineering",
-            employment: (m.jobType === "Part Time" ? "Part-time" : m.jobType === "Contract" ? "Contract" : m.jobType === "Internship" ? "Internship" : "Full-time") as any,
-            location: m.location || "Remote",
-            salary: m.salary || "Not Disclosed",
-            experience: m.experience || "0-1 yr",
-            skills: typeof m.skills === "string" ? m.skills.split(",").map((s: string) => s.trim()).filter(Boolean) : (m.skills || []),
-            description: m.description !== undefined ? m.description : "",
-            benefits: m.benefits || "Standard corporate benefits package",
-            deadline: m.lastDate || "",
-            status: m.status === "rejected" || m.status === "closed" ? "closed" : "active",
-            postedBy: m.postedBy || "Recruitment Team",
-            recruiterId: migratedItem.recruiterId,
-            createdAt: m.createdAt || new Date().toISOString(),
-            expiresAt: m.expiresAt,
-            durationDays: m.durationDays || 30,
-            screeningQuestions: m.screeningQuestions,
-            views: 100,
-            applications: 0,
-            conversion: "0.0%",
-            externalApplyUrl: recoveredExternalUrl
+          // Fallback: scan portal jobs list only if not found via direct index
+          const fbJobs = await portalDb.loadAll();
+          const mappedFbJobs = fbJobs.map((fj: any, idx: number) => {
+            let numId = fj.crmJobId ? Number(fj.crmJobId) : (fj.id ? parseInt(fj.id.replace(/\D/g, "").slice(-8)) || (9000 + idx) : (9000 + idx));
+            if (fj.applyLink && fj.applyLink.includes("jobId=")) {
+              const m = fj.applyLink.match(/jobId=(\d+)/);
+              if (m && m[1]) numId = parseInt(m[1], 10);
+            }
+            return { raw: fj, id: numId, recruiterId: fj.recruiterId, postedBy: fj.postedBy };
           });
-        } else {
-          setDirectFetchedJob(null);
+          const { jobs: migratedFb } = migrateJobsSixDigitIds(mappedFbJobs, teamRecruiters);
+          const matchIdx = migratedFb.findIndex((mf, i) => {
+            const orig = mappedFbJobs[i];
+            return String(mf.id) === String(qJobId) || String(orig.raw.id) === String(qJobId) || String((orig.raw as any).crmJobId) === String(qJobId);
+          });
+          if (matchIdx >= 0) {
+            const migratedItem = migratedFb[matchIdx];
+            resolveSingleJob(mappedFbJobs[matchIdx].raw as any, migratedItem.id, migratedItem.recruiterId);
+          } else {
+            setDirectFetchedJob(null);
+          }
+        } catch (err) {
+          console.warn("Direct job fetch fallback error:", err);
+        } finally {
+          setIsFetchingDirectJob(false);
         }
-      }).catch(err => {
-        console.warn("Direct job fetch fallback error:", err);
-      }).finally(() => {
-        setIsFetchingDirectJob(false);
-      });
+      })();
     } else {
       setIsFetchingDirectJob(false);
     }
@@ -1191,7 +1205,20 @@ ACADEMIC DEGREES & CERTIFICATIONS
               </div>
             </div>
           ) : (
-            <div className="py-12 text-center text-xs text-slate-400 font-semibold animate-pulse">Loading...</div>
+            <div className="space-y-5 animate-pulse py-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="h-16 bg-slate-100 rounded-xl" />
+                <div className="h-16 bg-slate-100 rounded-xl" />
+                <div className="h-16 bg-slate-100 rounded-xl" />
+                <div className="h-16 bg-slate-100 rounded-xl" />
+              </div>
+              <div className="space-y-2.5 pt-2">
+                <div className="h-4 bg-slate-100 rounded w-1/3" />
+                <div className="h-3 bg-slate-100 rounded w-full" />
+                <div className="h-3 bg-slate-100 rounded w-5/6" />
+                <div className="h-3 bg-slate-100 rounded w-2/3" />
+              </div>
+            </div>
           )}
         </div>
 
@@ -1199,25 +1226,29 @@ ACADEMIC DEGREES & CERTIFICATIONS
         <div className={activeApplyTab === "apply" ? "block max-w-xl space-y-5" : "hidden"}>
           <div className="border-b border-slate-100 pb-3">
             <h2 className="font-bold text-slate-900 text-base">
-              {qJobId && !selectedJob
-                ? "Loading Application"
-                : selectedJob?.externalApplyUrl && selectedJob.externalApplyUrl.trim()
+              {selectedJob?.externalApplyUrl && selectedJob.externalApplyUrl.trim()
                 ? "Company Job Portal"
                 : "Application Form"}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              {qJobId && !selectedJob
-                ? "Please wait..."
-                : selectedJob?.externalApplyUrl && selectedJob.externalApplyUrl.trim()
+              {selectedJob?.externalApplyUrl && selectedJob.externalApplyUrl.trim()
                 ? `Direct application on ${selectedJob.company || "company"}'s portal`
                 : "Fill in your details below to apply directly."}
             </p>
           </div>
 
           {qJobId && !selectedJob ? (
-            <div className="py-12 flex flex-col items-center justify-center text-center space-y-3">
-              <div className="w-8 h-8 border-3 border-[#097BFC] border-t-transparent rounded-full animate-spin"></div>
-              <p className="text-xs font-semibold text-slate-500">Loading...</p>
+            <div className="space-y-4 animate-pulse py-2">
+              <div className="space-y-1.5">
+                <div className="h-3 bg-slate-100 rounded w-24" />
+                <div className="h-10 bg-slate-100 rounded-lg w-full" />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="h-10 bg-slate-100 rounded-lg" />
+                <div className="h-10 bg-slate-100 rounded-lg" />
+              </div>
+              <div className="h-24 bg-slate-100 rounded-xl w-full" />
+              <div className="h-11 bg-slate-200/80 rounded-lg w-full" />
             </div>
           ) : selectedJob?.externalApplyUrl && selectedJob.externalApplyUrl.trim() ? (
             <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 sm:p-6 text-center space-y-3.5">

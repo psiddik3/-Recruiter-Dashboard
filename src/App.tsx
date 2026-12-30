@@ -121,38 +121,6 @@ export default function App() {
   const [forgotPasscodeFeedbacks, setForgotPasscodeFeedbacks] = useState<RecruiterFeedbackItem[]>([]);
   const [seenFeedbackIds, setSeenFeedbackIds] = useState<string[]>([]);
 
-  useEffect(() => {
-    let unsub: (() => void) | undefined;
-    import("./lib/firebase").then(({ founderFeedbackDb }) => {
-      if (founderFeedbackDb) {
-        unsub = founderFeedbackDb.subscribeAll((items) => {
-          const mapped: RecruiterFeedbackItem[] = items.map((it: any) => ({
-            id: `fp_${it.id}`,
-            recruiterId: it.communityId || "community",
-            recruiterName: it.communityName || "Startup Community",
-            recruiterEmail: it.email || "",
-            communityId: it.communityId || it.id,
-            subject: `Forgot Passcode — ${it.communityName || "Startup Community"}`,
-            status: it.status === "resolved" ? "resolved" : "open",
-            createdAt: it.createdAt || new Date().toISOString(),
-            updatedAt: it.updatedAt || it.createdAt || new Date().toISOString(),
-            messages: [
-              {
-                id: `msg_${it.id}`,
-                senderRole: "recruiter",
-                senderName: it.communityName || "Community Founder",
-                text: `Phone: ${it.phone || "N/A"}\nEmail: ${it.email || "N/A"}`,
-                createdAt: it.createdAt || new Date().toISOString(),
-              },
-            ],
-          }));
-          setForgotPasscodeFeedbacks(mapped);
-        });
-      }
-    });
-    return () => { if (unsub) unsub(); };
-  }, []);
-
   const handleSaveFeedbacks = (updated: RecruiterFeedbackItem[]) => {
     const fpItems = updated.filter(f => f.id.startsWith("fp_"));
     const pureRecruiterFeedbacks = updated.filter(f => !f.id.startsWith("fp_"));
@@ -278,6 +246,43 @@ export default function App() {
   const isAdminMode = useMemo(() => {
     return urlPath.startsWith("/admin");
   }, [urlPath]);
+
+  // Only subscribe to founder_feedback when authenticated as Founder Admin (prevents permission-denied & quota drain on public routes)
+  useEffect(() => {
+    if (!isAdminMode || !adminLoggedIn) {
+      setForgotPasscodeFeedbacks([]);
+      return;
+    }
+    let unsub: (() => void) | undefined;
+    import("./lib/firebase").then(({ founderFeedbackDb }) => {
+      if (founderFeedbackDb) {
+        unsub = founderFeedbackDb.subscribeAll((items) => {
+          const mapped: RecruiterFeedbackItem[] = items.map((it: any) => ({
+            id: `fp_${it.id}`,
+            recruiterId: it.communityId || "community",
+            recruiterName: it.communityName || "Startup Community",
+            recruiterEmail: it.email || "",
+            communityId: it.communityId || it.id,
+            subject: `Forgot Passcode — ${it.communityName || "Startup Community"}`,
+            status: it.status === "resolved" ? "resolved" : "open",
+            createdAt: it.createdAt || new Date().toISOString(),
+            updatedAt: it.updatedAt || it.createdAt || new Date().toISOString(),
+            messages: [
+              {
+                id: `msg_${it.id}`,
+                senderRole: "recruiter",
+                senderName: it.communityName || "Community Founder",
+                text: `Phone: ${it.phone || "N/A"}\nEmail: ${it.email || "N/A"}`,
+                createdAt: it.createdAt || new Date().toISOString(),
+              },
+            ],
+          }));
+          setForgotPasscodeFeedbacks(mapped);
+        });
+      }
+    });
+    return () => { if (unsub) unsub(); };
+  }, [isAdminMode, adminLoggedIn]);
 
   const activeRecruiterId = useMemo(() => {
     if (isAdminMode) return "admin";
@@ -1278,8 +1283,12 @@ ${adminCompanyName || "Your Company Admin"} Network`);
     return () => window.removeEventListener("storage", handleStorageChange);
   }, []);
 
-  // Load real-time jobs from Firestore to ensure the main job portal is always perfectly in sync
+  // Load jobs from Firestore once per CRM session (skipped on public /apply routes to save 250+ reads per candidate visit)
+  const hasLoadedPortalJobsRef = React.useRef(false);
   useEffect(() => {
+    if (hasLoadedPortalJobsRef.current) return;
+    if (currentView === "candidate-portal" || urlPath.includes("/apply")) return;
+    hasLoadedPortalJobsRef.current = true;
     portalDb.loadAll().then((firebaseJobs) => {
       if (firebaseJobs && firebaseJobs.length > 0) {
         // Find current name of primary recruiter
@@ -1357,25 +1366,28 @@ ${adminCompanyName || "Your Company Admin"} Network`);
             }
           });
           const { jobs: normalizedJobs, jobIdMap } = migrateJobsSixDigitIds(merged, teamRecruiters);
-          // Sync any upgraded 6-digit jobId / recruiterId back to Firestore portal documents
-          normalizedJobs.forEach((nj) => {
-            if (nj.firebaseId) {
-              const fbSource = firebaseJobs.find((fj: any) => fj.id === nj.firebaseId);
-              const expectedApplyLink = buildApplyUrl("https://recruiter.spredone.in", nj.id, nj.recruiterId, nj.title);
-              if (
-                fbSource &&
-                (String((fbSource as any).crmJobId) !== String(nj.id) ||
-                  String((fbSource as any).recruiterId || "") !== String(nj.recruiterId || "") ||
-                  fbSource.applyLink !== expectedApplyLink)
-              ) {
-                portalDb.updateJob(nj.firebaseId, {
-                  crmJobId: nj.id,
-                  recruiterId: nj.recruiterId,
-                  applyLink: expectedApplyLink
-                } as any).catch(() => {});
+          // Only sync missing 6-digit crmJobId / recruiterId when authenticated as Founder Admin (capped to avoid burst writes)
+          if (isAdminMode && adminLoggedIn) {
+            let syncWrites = 0;
+            normalizedJobs.forEach((nj) => {
+              if (nj.firebaseId && syncWrites < 10) {
+                const fbSource = firebaseJobs.find((fj: any) => fj.id === nj.firebaseId);
+                if (
+                  fbSource &&
+                  (String((fbSource as any).crmJobId || "") !== String(nj.id) ||
+                    String((fbSource as any).recruiterId || "") !== String(nj.recruiterId || ""))
+                ) {
+                  syncWrites += 1;
+                  const expectedApplyLink = buildApplyUrl("https://recruiter.spredone.in", nj.id, nj.recruiterId, nj.title);
+                  portalDb.updateJob(nj.firebaseId, {
+                    crmJobId: nj.id,
+                    recruiterId: nj.recruiterId,
+                    applyLink: expectedApplyLink
+                  } as any).catch(() => {});
+                }
               }
-            }
-          });
+            });
+          }
           if (Object.keys(jobIdMap).length > 0) {
             setCandidates((currCands) => {
               let candChanged = false;
@@ -1399,9 +1411,10 @@ ${adminCompanyName || "Your Company Admin"} Network`);
         });
       }
     }).catch(err => {
+      hasLoadedPortalJobsRef.current = false;
       console.warn("Could not load public portal jobs into CRM:", err);
     });
-  }, [teamRecruiters]);
+  }, [currentView, urlPath, isAdminMode, adminLoggedIn]);
 
   // Load real-time global configuration from Firestore
   useEffect(() => {
@@ -1525,8 +1538,10 @@ ${adminCompanyName || "Your Company Admin"} Network`);
     return () => unsubscribe();
   }, []);
 
-  // Load real-time candidates from Firestore
+  // Load real-time candidates from Firestore (only when authenticated inside CRM, never on public /apply routes)
   useEffect(() => {
+    if (currentView === "candidate-portal" || urlPath.includes("/apply")) return;
+    if (isAdminMode ? !adminLoggedIn : !loggedInRecruiterId) return;
     const unsubscribe = applicantsDb.subscribeAll((firebaseCandidates) => {
       if (firebaseCandidates) {
         setCandidates((currentCandidates) => {
@@ -1572,7 +1587,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
       }
     });
     return () => unsubscribe();
-  }, []);
+  }, [currentView, urlPath, isAdminMode, adminLoggedIn, loggedInRecruiterId]);
 
   // Sync state helpers
   const syncJobs = (updatedJobs: Job[]) => {

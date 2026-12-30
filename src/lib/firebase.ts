@@ -138,6 +138,39 @@ export interface FirebaseJob {
 }
 
 export const portalDb = {
+  async findByJobId(jobId: string | number): Promise<FirebaseJob | null> {
+    if (!db || !jobId) return null;
+    try {
+      const colRef = collection(db, JOBS_COLLECTION);
+      const numId = Number(jobId);
+      if (!isNaN(numId)) {
+        const qNum = query(colRef, where("crmJobId", "==", numId), limit(1));
+        const snapNum = await getDocs(qNum);
+        if (!snapNum.empty) {
+          const d = snapNum.docs[0];
+          const data = d.data();
+          return {
+            id: d.id,
+            ...data,
+            createdAt: data.createdAt?.seconds ? new Date(data.createdAt.seconds * 1000).toISOString() : data.createdAt || new Date().toISOString()
+          } as FirebaseJob;
+        }
+      }
+      const directSnap = await getDoc(doc(db, JOBS_COLLECTION, String(jobId))).catch(() => null);
+      if (directSnap && directSnap.exists()) {
+        const data = directSnap.data();
+        return {
+          id: directSnap.id,
+          ...data,
+          createdAt: data.createdAt?.seconds ? new Date(data.createdAt.seconds * 1000).toISOString() : data.createdAt || new Date().toISOString()
+        } as FirebaseJob;
+      }
+    } catch (e) {
+      console.warn("portalDb.findByJobId fallback:", e);
+    }
+    return null;
+  },
+
   async loadAll(): Promise<FirebaseJob[]> {
     if (!db) return [];
     try {
