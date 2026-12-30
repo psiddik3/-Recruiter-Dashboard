@@ -16,3 +16,23 @@
 .job-description-content * {
   font-family: inherit !important;
 }
+
+/* Prevent horizontal overflow, scrollbar layout shifts between tabs, and long text/URLs poking outside cards */
+html {
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
+  overflow-x: clip;
+  max-width: 100vw;
+}
+
+body {
+  overflow-x: clip;
+  max-width: 100vw;
+}
+
+@media screen and (max-width: 768px) {
+  h1, h2, h3, h4, p, span, a {
+    overflow-wrap: break-word;
+    word-break: break-word;
+  }
+}

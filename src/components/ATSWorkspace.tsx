@@ -310,33 +310,33 @@ export default function ATSWorkspace({
   return (
     <div className="space-y-6">
       {/* Back Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-5">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 border-b border-slate-200 pb-5">
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
           <button 
             onClick={onBack}
-            className="w-10 h-10 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 flex items-center justify-center transition-colors shadow-sm focus:outline-none"
+            className="w-10 h-10 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 flex items-center justify-center transition-colors shadow-sm focus:outline-none shrink-0"
           >
             <ArrowLeft className="w-5 h-5 text-slate-700" />
           </button>
-          <div>
+          <div className="min-w-0">
             <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">ATS Workspace</span>
-            <div className="flex items-center gap-3">
-              <h1 className="text-xl font-bold text-slate-900">{job.title}</h1>
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+              <h1 className="text-lg sm:text-xl font-bold text-slate-900 break-words">{job.title}</h1>
               <button 
                 onClick={() => setShowJobDetails(true)}
-                className="text-[10px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 px-2.5 py-1 rounded-lg border border-slate-200 transition-colors"
+                className="text-[10px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 px-2.5 py-1 rounded-lg border border-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 View Job Details
               </button>
             </div>
-            <p className="text-xs text-slate-500 font-medium">{job.company} · {job.dept}</p>
+            <p className="text-xs text-slate-500 font-medium truncate">{job.company} · {job.dept}</p>
           </div>
         </div>
 
         {/* Filter Toolbar */}
-        <div className="grid grid-cols-2 xs:grid-cols-3 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto">
           {/* Search bar */}
-          <div className="relative col-span-2 xs:col-span-1 sm:w-56 md:w-64">
+          <div className="relative flex-1 min-w-[200px] sm:flex-none sm:w-56 md:w-64">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input 
               placeholder="Search by name, email, phone..."
@@ -439,7 +439,7 @@ export default function ATSWorkspace({
             {/* Header row of the active stage panel */}
             <div className="bg-slate-50/30 px-3 sm:px-6 py-2.5 sm:py-4 border-b border-slate-100/85 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-                <div className="w-2.5 h-2.5 rounded-full bg-blue-600 animate-pulse shrink-0"></div>
+                <div className="w-2.5 h-2.5 rounded-full bg-[#097BFC] animate-pulse shrink-0"></div>
                 <div>
                   <h3 className="text-xs sm:text-base font-bold text-slate-900 tracking-tight flex items-center gap-1.5 whitespace-nowrap">
                     <span className="capitalize">{expandedStage}</span> <span className="hidden xs:inline">Stage</span> Candidates
@@ -868,7 +868,7 @@ export default function ATSWorkspace({
               </a>
               <a 
                 href={`mailto:${selectedCandidate.email}`}
-                className="flex flex-col items-center justify-center p-2.5 sm:p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 hover:bg-blue-50 hover:border-blue-200 hover:text-blue-600 transition-all text-xs font-semibold gap-1"
+                className="flex flex-col items-center justify-center p-2.5 sm:p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 hover:bg-[#097BFC]/10 hover:border-[#097BFC]/30 hover:text-[#097BFC] transition-all text-xs font-semibold gap-1"
               >
                 <Mail className="w-4 h-4" /> Email
               </a>

@@ -2,12 +2,19 @@ import React, { useState, useEffect } from "react";
 import { startupCommunitiesDb, StartupCommunity, StartupCommunityPostItem } from "../lib/firebase";
 import { Rocket, Shield, CheckCircle2, XCircle, Trash2, Search, Users, MessageSquare, ThumbsUp, Calendar, MapPin, Image as ImageIcon, FileText, Plus, RefreshCw, Eye, X, Check, Lock, Unlock, AlertCircle } from "lucide-react";
 
-export default function StartupCommunityManager() {
+export default function StartupCommunityManager({
+  highlightedCommunityId,
+  forgotPasscodeFeedbacks = []
+}: {
+  highlightedCommunityId?: string | null;
+  forgotPasscodeFeedbacks?: Array<{ communityId?: string; recruiterEmail?: string }>;
+} = {}) {
   const [communities, setCommunities] = useState<StartupCommunity[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [selectedCommunity, setSelectedCommunity] = useState<StartupCommunity | null>(null);
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
 
   // New Community Modal State
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -51,14 +58,42 @@ export default function StartupCommunityManager() {
   }, []);
 
   const handleOpenCommunity = async (comm: StartupCommunity) => {
-    // Dynamically load posts from collection as well
+    // Dynamically load posts strictly for this community
     const dbPosts = await startupCommunitiesDb.loadCommunityPosts(comm.id);
+    const filteredDbPosts = dbPosts.filter((p: any) => !p.communityId || String(p.communityId) === String(comm.id));
     const mergedMap = new Map<string, StartupCommunityPostItem>();
-    [...(comm.posts || []), ...dbPosts].forEach(p => mergedMap.set(p.id, p));
+    [...(comm.posts || []), ...filteredDbPosts].forEach(p => mergedMap.set(p.id, p));
     
     setSelectedCommunity({
       ...comm,
-      posts: Array.from(mergedMap.values())
+      posts: Array.from(mergedMap.values()).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    });
+  };
+
+  const handleOpenAllCommunityPosts = async () => {
+    const allPostsMap = new Map<string, StartupCommunityPostItem>();
+    for (const comm of communities) {
+      const dbPosts = await startupCommunitiesDb.loadCommunityPosts(comm.id);
+      const filtered = dbPosts.filter((p: any) => !p.communityId || String(p.communityId) === String(comm.id));
+      [...(comm.posts || []), ...filtered].forEach(p => {
+        allPostsMap.set(p.id, {
+          ...p,
+          author: `${p.author} (${comm.name})`
+        });
+      });
+    }
+    setSelectedCommunity({
+      id: "all-communities",
+      name: "All Startup Communities — All Posts & Events",
+      description: "Unified feed of all posts, events, likes, and comments across every startup community.",
+      category: "All Communities",
+      founderName: "All Founders",
+      founderEmail: "",
+      status: "approved",
+      createdAt: new Date().toISOString(),
+      membersCount: communities.reduce((acc, c) => acc + (c.membersCount || 0), 0),
+      postsCount: allPostsMap.size,
+      posts: Array.from(allPostsMap.values()).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
     });
   };
 
@@ -204,7 +239,7 @@ export default function StartupCommunityManager() {
       )}
 
       {/* Header Banner */}
-      <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 rounded-3xl p-8 text-white shadow-xl relative overflow-hidden flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
+      <div className="bg-gradient-to-r from-slate-900 via-slate-900 to-slate-800 rounded-3xl p-5 sm:p-6 lg:p-8 text-white shadow-xl relative overflow-hidden flex flex-col lg:flex-row justify-between items-start lg:items-center gap-5">
         <div className="absolute top-0 right-0 p-8 opacity-10 pointer-events-none">
           <Rocket className="w-56 h-56 text-indigo-400" />
         </div>
@@ -293,7 +328,7 @@ export default function StartupCommunityManager() {
       </div>
 
       {/* Communities Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
         {filteredCommunities.map(comm => (
           <div
             key={comm.id}
@@ -308,7 +343,13 @@ export default function StartupCommunityManager() {
             {/* Cover Picture Banner */}
             <div className="h-28 w-full bg-slate-200 relative overflow-hidden">
               {comm.coverImageUrl || comm.coverImage || comm.bannerUrl || comm.featuredImage ? (
-                <img src={comm.coverImageUrl || comm.coverImage || comm.bannerUrl || comm.featuredImage} alt="Cover" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                <img
+                  src={comm.coverImageUrl || comm.coverImage || comm.bannerUrl || comm.featuredImage}
+                  alt="Cover"
+                  onClick={(e) => { e.stopPropagation(); setPreviewImageUrl(comm.coverImageUrl || comm.coverImage || comm.bannerUrl || comm.featuredImage || null); }}
+                  className="w-full h-full object-contain bg-slate-100 cursor-pointer hover:opacity-95 transition-opacity"
+                  referrerPolicy="no-referrer"
+                />
               ) : (
                 <div className="w-full h-full bg-gradient-to-r from-indigo-900 to-slate-800 flex items-center justify-center opacity-70">
                   <Rocket className="w-8 h-8 text-indigo-300" />
@@ -338,7 +379,13 @@ export default function StartupCommunityManager() {
               <div className="-mt-8 mb-2 flex items-end justify-between">
                 <div className="w-16 h-16 rounded-2xl bg-white border-4 border-white shadow-md overflow-hidden shrink-0">
                   {comm.logoUrl || comm.logo || comm.dpUrl || comm.photoUrl ? (
-                    <img src={comm.logoUrl || comm.logo || comm.dpUrl || comm.photoUrl} alt={comm.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                    <img
+                      src={comm.logoUrl || comm.logo || comm.dpUrl || comm.photoUrl}
+                      alt={comm.name}
+                      onClick={(e) => { e.stopPropagation(); setPreviewImageUrl(comm.logoUrl || comm.logo || comm.dpUrl || comm.photoUrl || null); }}
+                      className="w-full h-full object-contain bg-slate-100 cursor-pointer hover:opacity-95 transition-opacity"
+                      referrerPolicy="no-referrer"
+                    />
                   ) : (
                     <div className="w-full h-full bg-indigo-50 flex items-center justify-center text-indigo-600">
                       <Rocket className="w-7 h-7" />
@@ -357,9 +404,41 @@ export default function StartupCommunityManager() {
                 </p>
               </div>
 
-              <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500 font-semibold">
-                <span>Founder: <strong className="text-slate-800">{comm.founderName}</strong></span>
-                <span>{comm.membersCount} members</span>
+              <div className="pt-2 border-t border-slate-100 space-y-2 text-xs text-slate-500 font-semibold">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>Founder: <strong className="text-slate-800">{comm.founderName}</strong></span>
+                  <span className="bg-slate-900 text-white text-[10px] font-black px-2 py-0.5 rounded-sm">
+                    Passcode: {(comm as any).securityPin || (comm as any).passcode || "Not Set"}
+                  </span>
+                  <span>{comm.membersCount} members</span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-600">
+                    {(comm as any).phone ? `📞 ${(comm as any).phone}` : "No phone"} · {(comm as any).email || comm.founderEmail || (comm as any).contactEmail || (comm as any).userEmail || forgotPasscodeFeedbacks.find(f => f.communityId === comm.id)?.recruiterEmail || "No email"}
+                  </span>
+                  {((comm as any).securityPin || (comm as any).passcode) && (
+                    <div className="flex items-center gap-1.5">
+                      {(comm as any).phone && (
+                        <a
+                          href={`https://wa.me/${String((comm as any).phone).replace(/\D/g, "")}?text=${encodeURIComponent(`Your SpreadOne Startup Community (${comm.name}) Passcode is: ${(comm as any).securityPin || (comm as any).passcode}`)}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="bg-emerald-800 hover:bg-emerald-900 text-white text-[10px] font-bold px-2 py-1 rounded-md"
+                        >
+                          WhatsApp Passcode
+                        </a>
+                      )}
+                      {((comm as any).email || comm.founderEmail) && (
+                        <a
+                          href={`mailto:${(comm as any).email || comm.founderEmail}?subject=${encodeURIComponent(`Your ${comm.name} Community Passcode`)}&body=${encodeURIComponent(`Your SpreadOne Startup Community (${comm.name}) Passcode is: ${(comm as any).securityPin || (comm as any).passcode}`)}`}
+                          className="bg-slate-800 hover:bg-slate-900 text-white text-[10px] font-bold px-2 py-1 rounded-md"
+                        >
+                          Email Passcode
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="bg-slate-50 rounded-2xl p-3.5 border border-slate-100 flex items-center justify-between text-xs">

@@ -431,11 +431,20 @@ export default function SettingsView({
             {/* Brand Logo & Corporate Configuration */}
             <div className="border-t border-slate-100 pt-5 space-y-4">
               <div>
-                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
-                  Company Brand Logo & Corporate Configuration
-                </label>
-                <p className="text-[11px] text-slate-400 mb-3">
-                  Select a stylized vector preset or upload your company's transparent logo. This logo is synced globally across the Recruit CRM and appears directly on all ShareKit social posters.
+                <div className="flex flex-wrap items-center gap-2 mb-2">
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider">
+                    Company Brand Logo &amp; Corporate Configuration
+                  </label>
+                  {!isFounderMode && (
+                    <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200">
+                      Mandatory to Publish Jobs
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 mb-3 leading-relaxed">
+                  {isFounderMode
+                    ? "Upload the SPRED ONE platform logo displayed across the CRM header, sidebar, and ShareKit posters."
+                    : "Uploading your company logo is mandatory before publishing jobs. Your company name and uploaded logo will be displayed directly on your job Apply Form."}
                 </p>
 
                 {/* Preset Picker */}

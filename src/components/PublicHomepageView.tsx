@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Job, Recruiter } from "../types";
 import { Briefcase, MapPin, DollarSign, UserCircle2, Newspaper, MessageSquare, Plus, ThumbsUp, MessageCircle, Sparkles, Send, Eye, Heart, Trash2, Rocket, Globe, ExternalLink, Image as ImageIcon, Clock, Award } from "lucide-react";
 import { homeFeedDb, communityFeedDb, startupFeedDb, HomePost, CommunityPost, StartupPost, CommentItem } from "../lib/firebase";
-import { formatTitleCase } from "../lib/formatUtils";
+import { formatTitleCase, buildApplyUrl } from "../lib/formatUtils";
 
 interface PublicHomepageViewProps {
   jobs: Job[];
@@ -76,7 +76,7 @@ export default function PublicHomepageView({ jobs, teamRecruiters, companyName, 
     const resolvedOwnerRecId = job ? (job.recruiterId || teamRecruiters.find(tr => tr.name.trim().toLowerCase() === (job.postedBy || "").trim().toLowerCase())?.id) : undefined;
     const targetRecruiter = resolvedOwnerRecId || customRecruiterId || recruiterId;
     const targetJobId = job ? job.id : jobId;
-    const targetUrl = `/apply?jobId=${targetJobId}${targetRecruiter ? `&recruiterId=${targetRecruiter}` : ""}`;
+    const targetUrl = buildApplyUrl("", targetJobId, targetRecruiter, job?.title);
     window.history.pushState({}, "", targetUrl);
     window.dispatchEvent(new PopStateEvent("popstate"));
   };

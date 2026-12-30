@@ -1,13 +1,28 @@
 import React, { useState, useEffect } from "react";
-import { homeFeedDb, HomePost, CommentItem } from "../lib/firebase";
+import { homeFeedDb, HomePost, CommentItem, startupFeedDb, startupJourneysDb } from "../lib/firebase";
+import { sanitizeHtml, stripHtmlToText } from "../lib/formatUtils";
 import { Newspaper, Search, Trash2, Eye, FileText, CheckCircle2, Plus, Sparkles, RefreshCw, Layers, MessageSquare, CornerDownRight, X, Heart, ShieldAlert } from "lucide-react";
 
 export default function HomeFeedManager() {
-  const [posts, setPosts] = useState<HomePost[]>([]);
+  const [homePostsOnly, setHomePostsOnly] = useState<HomePost[]>([]);
+  const [journeyPosts, setJourneyPosts] = useState<HomePost[]>([]);
+  const [startupFeedPosts, setStartupFeedPosts] = useState<HomePost[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "published" | "draft">("all");
   const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
+
+  const posts = React.useMemo(() => {
+    const map = new Map<string, HomePost & { _source?: "home" | "journey" | "startup" }>();
+    homePostsOnly.forEach((p) => map.set(`home:${p.id}`, { ...p, _source: "home" }));
+    journeyPosts.forEach((p) => map.set(`journey:${p.id}`, { ...p, _source: "journey" }));
+    startupFeedPosts.forEach((p) => map.set(`startup:${p.id}`, { ...p, _source: "startup" }));
+    return Array.from(map.values()).sort((a, b) => {
+      const tA = new Date(a.createdAt || 0).getTime() || 0;
+      const tB = new Date(b.createdAt || 0).getTime() || 0;
+      return tB - tA;
+    });
+  }, [homePostsOnly, journeyPosts, startupFeedPosts]);
   
   // Selected Post for Full Detail & Comments Modal
   const [selectedPost, setSelectedPost] = useState<HomePost | null>(null);
@@ -25,38 +40,90 @@ export default function HomeFeedManager() {
   useEffect(() => {
     // Initial load
     homeFeedDb.loadAll().then(data => {
-      setPosts(data);
+      setHomePostsOnly(data);
       setLoading(false);
     });
 
-    // Real-time subscription
-    const unsubscribe = homeFeedDb.subscribeAll(data => {
-      setPosts(data);
+    // Real-time subscription: Home Feed
+    const unsubHome = homeFeedDb.subscribeAll(data => {
+      setHomePostsOnly(data);
       setLoading(false);
-      // Keep selected post synced
       setSelectedPost(prev => {
         if (!prev) return null;
-        return data.find(p => p.id === prev.id) || null;
+        return data.find(p => p.id === prev.id) || prev;
       });
     });
 
-    return () => unsubscribe();
+    // Real-time subscription: Startup Journeys / Discover Startups posts
+    const unsubJourneys = startupJourneysDb.subscribeAllPosts(jPosts => {
+      setJourneyPosts(
+        jPosts.map((jp) => ({
+          id: jp.id,
+          title: jp.title || "Startup Journey Update",
+          content: jp.content || "",
+          snippet: jp.content ? jp.content.slice(0, 140) : "",
+          postedBy: jp.author || "Startup Founder",
+          authorRole: "Startup Journey",
+          category: "Startup Journey",
+          status: "published" as const,
+          viewsCount: 0,
+          likesCount: 0,
+          comments: [],
+          createdAt: jp.createdAt,
+        }))
+      );
+    });
+
+    // Real-time subscription: Startup Feed articles
+    const unsubStartupFeed = startupFeedDb.subscribeAll(sPosts => {
+      setStartupFeedPosts(
+        sPosts.map((sp: any) => ({
+          id: sp.id,
+          title: sp.title || sp.headline || "Startup News",
+          content: sp.article || sp.content || sp.description || sp.summary || "",
+          snippet: sp.summary || sp.snippet || "",
+          postedBy: sp.sourceName || sp.author || "Startup Feed",
+          authorRole: "Startup Feed",
+          category: sp.category || "Startup Feed",
+          status: "published" as const,
+          viewsCount: sp.viewsCount || 0,
+          likesCount: sp.likesCount || 0,
+          comments: sp.comments || [],
+          createdAt: sp.createdAt || new Date(0).toISOString(),
+        }))
+      );
+    });
+
+    return () => {
+      unsubHome();
+      unsubJourneys();
+      unsubStartupFeed();
+    };
   }, []);
 
-  const handleToggleDraft = async (post: HomePost) => {
+  const handleToggleDraft = async (post: HomePost & { _source?: "home" | "journey" | "startup" }) => {
+    if (post._source && post._source !== "home") return;
     const newStatus = post.status === "draft" ? "published" : "draft";
-    setPosts(prev => prev.map(p => p.id === post.id ? { ...p, status: newStatus } : p));
+    setHomePostsOnly(prev => prev.map(p => p.id === post.id ? { ...p, status: newStatus } : p));
     if (selectedPost?.id === post.id) {
       setSelectedPost(prev => prev ? { ...prev, status: newStatus } : null);
     }
     await homeFeedDb.updatePost(post.id, { status: newStatus });
   };
 
-  const handleDeletePost = async (post: HomePost) => {
-    console.log(`[DELETE_BUTTON_CLICKED] Delete button clicked for Home Article:`, { id: post.id, title: post.title });
-    setPosts(prev => prev.filter(p => p.id !== post.id));
+  const handleDeletePost = async (post: HomePost & { _source?: "home" | "journey" | "startup" }) => {
+    console.log(`[DELETE_BUTTON_CLICKED] Delete button clicked for Home Article:`, { id: post.id, title: post.title, source: post._source });
     if (selectedPost?.id === post.id) setSelectedPost(null);
-    await homeFeedDb.deletePost(post.id);
+    if (post._source === "journey") {
+      setJourneyPosts(prev => prev.filter(p => p.id !== post.id));
+      await startupJourneysDb.deletePost(post.id);
+    } else if (post._source === "startup") {
+      setStartupFeedPosts(prev => prev.filter(p => p.id !== post.id));
+      await startupFeedDb.deletePost(post.id);
+    } else {
+      setHomePostsOnly(prev => prev.filter(p => p.id !== post.id));
+      await homeFeedDb.deletePost(post.id);
+    }
   };
 
   const handleDeleteComment = async (postId: string, commentId: string) => {
@@ -71,7 +138,7 @@ export default function HomeFeedManager() {
       return { ...prev, comments: remaining };
     });
 
-    setPosts(prev => prev.map(p => {
+    setHomePostsOnly(prev => prev.map(p => {
       if (p.id !== postId) return p;
       const comments = p.comments || [];
       const targetIdx = comments.findIndex((c, i) => c.id === commentId || `comment-${i}-${c.createdAt || c.text?.slice(0, 8) || ''}` === commentId);
@@ -94,7 +161,7 @@ export default function HomeFeedManager() {
     };
 
     setSelectedPost(prev => prev ? { ...prev, comments: [...(prev.comments || []), newCommentItem] } : null);
-    setPosts(prev => prev.map(p => p.id === selectedPost.id ? { ...p, comments: [...(p.comments || []), newCommentItem] } : p));
+    setHomePostsOnly(prev => prev.map(p => p.id === selectedPost.id ? { ...p, comments: [...(p.comments || []), newCommentItem] } : p));
 
     await homeFeedDb.addComment(selectedPost.id, {
       id: newCommentItem.id,
@@ -153,51 +220,51 @@ export default function HomeFeedManager() {
   return (
     <div className="space-y-6">
       {/* Metrics Banner */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-        <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs flex items-center gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600">
-            <Newspaper className="w-6 h-6" />
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200/80 shadow-xs flex items-center gap-3.5 min-w-0">
+          <div className="w-11 h-11 rounded-2xl bg-[#097BFC]/10 border border-[#097BFC]/20 flex items-center justify-center text-[#097BFC] shrink-0">
+            <Newspaper className="w-5 h-5" />
           </div>
-          <div>
-            <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">Total Home Feed Posts</span>
+          <div className="min-w-0">
+            <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block truncate">Total Home Feed Posts</span>
             <span className="text-2xl font-black text-slate-900">{posts.length}</span>
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs flex items-center gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-purple-50 border border-purple-100 flex items-center justify-center text-purple-600">
-            <MessageSquare className="w-6 h-6" />
+        <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200/80 shadow-xs flex items-center gap-3.5 min-w-0">
+          <div className="w-11 h-11 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-700 shrink-0">
+            <MessageSquare className="w-5 h-5" />
           </div>
-          <div>
-            <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">Total Comments</span>
-            <span className="text-2xl font-black text-purple-700">{totalComments}</span>
+          <div className="min-w-0">
+            <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block truncate">Total Comments</span>
+            <span className="text-2xl font-black text-slate-900">{totalComments}</span>
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs flex items-center gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600">
-            <CheckCircle2 className="w-6 h-6" />
+        <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200/80 shadow-xs flex items-center gap-3.5 min-w-0">
+          <div className="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600 shrink-0">
+            <CheckCircle2 className="w-5 h-5" />
           </div>
-          <div>
-            <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">Live Published</span>
+          <div className="min-w-0">
+            <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block truncate">Live Published</span>
             <span className="text-2xl font-black text-emerald-700">{publishedCount}</span>
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs flex items-center gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-100 flex items-center justify-center text-amber-600">
-            <FileText className="w-6 h-6" />
+        <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200/80 shadow-xs flex items-center gap-3.5 min-w-0">
+          <div className="w-11 h-11 rounded-2xl bg-amber-50 border border-amber-100 flex items-center justify-center text-amber-600 shrink-0">
+            <FileText className="w-5 h-5" />
           </div>
-          <div>
-            <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">Drafted / Hidden</span>
+          <div className="min-w-0">
+            <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block truncate">Drafted / Hidden</span>
             <span className="text-2xl font-black text-amber-600">{draftCount}</span>
           </div>
         </div>
       </div>
 
       {/* Header & Controls */}
-      <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
+      <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="min-w-0">
           <h3 className="text-base font-black text-slate-900 tracking-tight flex items-center gap-2">
             <span>📰 Spread One Home Feed Moderation</span>
             <span className="bg-indigo-50 text-indigo-700 text-xs px-2.5 py-0.5 rounded-full font-bold">Admin Access</span>
@@ -296,24 +363,26 @@ export default function HomeFeedManager() {
                   </div>
 
                   {/* TITLE DISPLAYED PROMINENTLY */}
-                  <h4 className="text-base font-extrabold text-slate-900 tracking-tight leading-snug">
+                  <h4 className="text-base font-extrabold text-slate-900 tracking-tight leading-snug break-words">
                     {post.title}
                   </h4>
 
                   {post.snippet || post.content ? (
-                    <p className="text-xs text-slate-600 font-medium line-clamp-2 max-w-3xl">
-                      {post.snippet || post.content}
+                    <p className="text-xs text-slate-600 font-medium line-clamp-2 max-w-3xl break-words">
+                      {stripHtmlToText(post.snippet || post.content || "")}
                     </p>
                   ) : null}
 
-                  <div className="flex items-center gap-4 text-[11px] font-semibold text-slate-400 pt-1">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-semibold text-slate-400 pt-1">
                     <span>Views: <strong className="text-slate-600">{post.viewsCount || 1}</strong></span>
                     <span>Likes: <strong className="text-slate-600">{post.likesCount || 0}</strong></span>
                     <span className="flex items-center gap-1 text-indigo-600 font-bold">
                       <MessageSquare className="w-3.5 h-3.5" /> Comments: {post.comments?.length || 0}
                     </span>
                     {post.createdAt && (
-                      <span>Date: {new Date(post.createdAt).toLocaleDateString()}</span>
+                      <span>
+                        Uploaded: <strong className="text-slate-600">{new Date(post.createdAt).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true })}</strong>
+                      </span>
                     )}
                   </div>
                 </div>
@@ -358,12 +427,18 @@ export default function HomeFeedManager() {
 
       {/* FULL ARTICLE & COMMENTS MODERATION MODAL */}
       {selectedPost && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200 overflow-y-auto">
-          <div className="bg-white rounded-3xl w-full max-w-2xl p-6 shadow-2xl border border-slate-100 space-y-5 my-8 animate-in zoom-in-95 duration-200">
+        <div
+          onClick={() => setSelectedPost(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-3xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl border border-slate-100 animate-in zoom-in-95 duration-200"
+          >
             {/* Header */}
-            <div className="flex items-start justify-between border-b border-slate-100 pb-4">
-              <div>
-                <div className="flex items-center gap-2 mb-1">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 p-5 shrink-0 bg-white">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2 mb-1">
                   <span className={`text-[10px] font-black px-2.5 py-0.5 rounded-full uppercase tracking-wider ${selectedPost.status === 'draft' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
                     {selectedPost.status === 'draft' ? "Draft / Hidden" : "Published Live"}
                   </span>
@@ -373,29 +448,35 @@ export default function HomeFeedManager() {
                     </span>
                   )}
                 </div>
-                <h3 className="font-extrabold text-slate-900 text-lg leading-snug">
+                <h3 className="font-extrabold text-slate-900 text-base sm:text-lg leading-snug break-words">
                   {selectedPost.title}
                 </h3>
-                <p className="text-xs font-semibold text-slate-500 mt-1">
-                  By <strong className="text-slate-800">{selectedPost.postedBy || "Author"}</strong> ({selectedPost.authorRole || "Contributor"}) • {selectedPost.createdAt ? new Date(selectedPost.createdAt).toLocaleDateString() : "Recently"}
+                <p className="text-xs font-semibold text-slate-500 mt-1 break-words">
+                  By <strong className="text-slate-800">{selectedPost.postedBy || "Author"}</strong> ({selectedPost.authorRole || "Contributor"}) • {selectedPost.createdAt ? new Date(selectedPost.createdAt).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true }) : "Recently"}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setSelectedPost(null)}
-                className="text-slate-400 hover:text-slate-600 font-bold text-sm cursor-pointer p-1 rounded-lg hover:bg-slate-100"
+                className="text-slate-400 hover:text-slate-600 font-bold text-sm cursor-pointer p-1.5 rounded-lg hover:bg-slate-100 shrink-0"
+                title="Close"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Total Article Content */}
-            <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200 space-y-3">
-              <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 block">Total Article Content</span>
-              <p className="text-slate-800 text-xs font-medium leading-relaxed whitespace-pre-line">
-                {selectedPost.content || selectedPost.snippet || "No detailed body provided."}
-              </p>
-            </div>
+            {/* Scrollable Body */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-5 min-w-0">
+              {/* Total Article Content */}
+              <div className="bg-slate-50 p-4 sm:p-5 rounded-2xl border border-slate-200 space-y-3 overflow-hidden">
+                <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 block">Total Article Content</span>
+                <div
+                  className="text-slate-800 text-xs sm:text-sm font-medium leading-relaxed whitespace-pre-line break-words [&_p]:mb-2 [&_div]:mb-1.5"
+                  dangerouslySetInnerHTML={{
+                    __html: sanitizeHtml(selectedPost.content || selectedPost.snippet || "No detailed body provided.")
+                  }}
+                />
+              </div>
 
             {/* Comments List & Moderation */}
             <div className="space-y-3 pt-2">
@@ -444,13 +525,13 @@ export default function HomeFeedManager() {
               )}
 
               {/* Founder Response Form */}
-              <form onSubmit={handleAddAdminComment} className="pt-2 flex items-center gap-2">
+              <form onSubmit={handleAddAdminComment} className="pt-2 flex flex-wrap sm:flex-nowrap items-center gap-2">
                 <input
                   type="text"
                   placeholder="Add an official founder comment/response..."
                   value={adminCommentText}
                   onChange={(e) => setAdminCommentText(e.target.value)}
-                  className="flex-1 px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                  className="flex-1 min-w-0 px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                 />
                 <button
                   type="submit"
@@ -461,9 +542,10 @@ export default function HomeFeedManager() {
                 </button>
               </form>
             </div>
+            </div>
 
             {/* Bottom Actions */}
-            <div className="flex items-center justify-between pt-4 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2 p-4 sm:p-5 border-t border-slate-100 bg-white shrink-0">
               <button
                 type="button"
                 onClick={() => handleDeletePost(selectedPost)}

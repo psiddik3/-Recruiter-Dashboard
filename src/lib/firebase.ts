@@ -1,5 +1,6 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
-import { getAuth, signInWithPopup, GoogleAuthProvider, signOut, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail } from "firebase/auth";
+import { buildApplyUrl } from "./formatUtils";
+import { getAuth, signInWithPopup, GoogleAuthProvider, signOut, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, onAuthStateChanged } from "firebase/auth";
 import { 
   getFirestore, 
   collection, 
@@ -73,6 +74,16 @@ export const logout = async () => {
   await signOut(auth);
 };
 
+export const subscribeAuthState = (callback: (user: any | null) => void): (() => void) => {
+  if (!auth) {
+    callback(null);
+    return () => {};
+  }
+  return onAuthStateChanged(auth, (user) => {
+    callback(user || null);
+  });
+};
+
 export function cleanFirestoreData<T = any>(obj: T): T {
   if (obj === null || obj === undefined) {
     return null as any;
@@ -140,7 +151,9 @@ export const portalDb = {
           // Sanitize any legacy developer links (aisdev, *.run.app)
           if (cleanApplyLink.includes("aisdev") || cleanApplyLink.includes("ais-dev-") || cleanApplyLink.includes(".run.app") || cleanApplyLink.startsWith("/apply") || cleanApplyLink.startsWith("apply")) {
             const queryPart = cleanApplyLink.includes("?") ? cleanApplyLink.split("?")[1] : `jobId=${d.id}`;
-            cleanApplyLink = `https://recruiter.spredone.in/apply?${queryPart}`;
+            cleanApplyLink = data.recruiterId
+              ? buildApplyUrl("https://recruiter.spredone.in", data.crmJobId || d.id, data.recruiterId, data.title)
+              : `https://recruiter.spredone.in/apply?${queryPart}`;
           }
         }
         return { 
@@ -304,7 +317,7 @@ export const portalDb = {
     if (!db) return undefined;
     const colRef = collection(db, JOBS_COLLECTION);
     const recName = data.postedBy || "Rahul Sharma";
-    const applyPath = `https://recruiter.spredone.in/apply?jobId=${data.id}${data.recruiterId ? `&recruiterId=${data.recruiterId}` : ""}`;
+    const applyPath = buildApplyUrl("https://recruiter.spredone.in", data.id, data.recruiterId, data.title);
 
     const docRef = await addDoc(colRef, cleanFirestoreData({
       company: data.company || "Your Company",
@@ -648,6 +661,26 @@ const notifyHomeSubscribers = () => {
   homeSubscribers.forEach(cb => cb([...localHomePosts]));
 };
 
+const normalizeFsTimestamp = (val: any): string => {
+  if (!val) return new Date(0).toISOString();
+  if (typeof val === "string") return val;
+  if (typeof val === "number") return new Date(val).toISOString();
+  if (typeof val?.toDate === "function") return val.toDate().toISOString();
+  if (typeof val?.seconds === "number") return new Date(val.seconds * 1000).toISOString();
+  return new Date(0).toISOString();
+};
+
+const derivePostTitle = (data: any): string => {
+  const direct = data.title || data.headline || data.startupName || data.name || data.subject || data.jobTitle;
+  if (direct && String(direct).trim()) return String(direct).trim();
+  const rawBody = String(data.content || data.body || data.article || data.text || data.description || data.snippet || "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (rawBody) return rawBody.slice(0, 70) + (rawBody.length > 70 ? "..." : "");
+  return "Feed Update";
+};
+
 export const homeFeedDb = {
   async loadAll(): Promise<HomePost[]> {
     if (!db) return [...localHomePosts];
@@ -732,17 +765,17 @@ export const homeFeedDb = {
           }));
           return {
             id: d.id,
-            title: data.title || "Untitled",
-            content: data.content || "",
-            snippet: data.snippet || "",
-            postedBy: data.postedBy || "Author",
-            authorRole: data.authorRole || "Contributor",
-            category: data.category || "General",
+            title: derivePostTitle(data),
+            content: data.content || data.body || data.article || data.text || data.description || "",
+            snippet: data.snippet || data.summary || "",
+            postedBy: data.postedBy || data.author || data.authorName || data.company || "Author",
+            authorRole: data.authorRole || (data.jobId || data.crmJobId ? "Job Portal" : "Contributor"),
+            category: data.category || (data.jobId || data.crmJobId ? "Job Portal" : "General"),
             status: data.status || "published",
             viewsCount: data.viewsCount || 0,
             likesCount: data.likesCount || 0,
             comments: normalizedComments,
-            createdAt: data.createdAt || new Date().toISOString()
+            createdAt: normalizeFsTimestamp(data.createdAt || data.publishedAt || data.timestamp || data.updatedAt)
           } as HomePost;
         });
         posts.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
@@ -1720,7 +1753,150 @@ const notifyStartupCommunitySubscribers = () => {
   startupCommunitySubscribers.forEach(cb => cb([...localCommunities]));
 };
 
+export interface StartupJourney {
+  id: string;
+  name: string;
+  logo?: string;
+  location: string;
+  stage: "Idea" | "MVP" | "Pre-Seed" | "Seed" | "Revenue" | "Scaling" | string;
+  website?: string;
+  problem: string;
+  teamSize?: string;
+  traction?: string;
+  isFundraising: boolean;
+  fundraisingTarget?: string;
+  fundAllocation?: string;
+  currentNeed?: string;
+  phone: string;
+  email: string;
+  founderHandle: string;
+  securityPin: string;
+  followersCount?: number;
+  updatesCount?: number;
+  status: "pending" | "approved" | "rejected";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StartupJourneyPost {
+  id: string;
+  startupId: string;
+  author?: string;
+  title?: string;
+  content: string;
+  imageUrl?: string;
+  createdAt: string;
+}
+
+export const startupJourneysDb = {
+  subscribeAll(callback: (items: StartupJourney[]) => void): () => void {
+    if (!db) { callback([]); return () => {}; }
+    const colRef = collection(db, "startup_journeys");
+    return onSnapshot(colRef, (snap) => {
+      const list = snap.docs.map(d => ({ id: d.id, ...d.data() })) as StartupJourney[];
+      list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      callback(list);
+    }, () => callback([]));
+  },
+  async updateStatus(id: string, status: "pending" | "approved" | "rejected"): Promise<void> {
+    if (!db) return;
+    await updateDoc(doc(db, "startup_journeys", id), {
+      status,
+      updatedAt: new Date().toISOString()
+    });
+  },
+  async update(id: string, data: Partial<StartupJourney>): Promise<void> {
+    if (!db) return;
+    await updateDoc(doc(db, "startup_journeys", id), cleanFirestoreData({
+      ...data,
+      updatedAt: new Date().toISOString()
+    }));
+  },
+  async remove(id: string): Promise<void> {
+    if (!db) return;
+    await deleteDoc(doc(db, "startup_journeys", id));
+  },
+  async loadPosts(startupId: string): Promise<StartupJourneyPost[]> {
+    if (!db) return [];
+    const q = query(collection(db, "startup_journey_posts"), where("startupId", "==", startupId));
+    const snap = await getDocs(q);
+    const list = snap.docs.map(d => ({ id: d.id, ...d.data() })) as StartupJourneyPost[];
+    return list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+  },
+  subscribeAllPosts(callback: (posts: StartupJourneyPost[]) => void): () => void {
+    if (!db) { callback([]); return () => {}; }
+    return onSnapshot(collection(db, "startup_journey_posts"), (snap) => {
+      const list = snap.docs.map(d => {
+        const data = d.data() as any;
+        return {
+          id: d.id,
+          startupId: data.startupId || "",
+          author: data.author || data.startupName || data.founderName || "Startup Founder",
+          title: derivePostTitle(data),
+          content: data.content || data.text || data.body || "",
+          imageUrl: data.imageUrl || data.image || "",
+          createdAt: normalizeFsTimestamp(data.createdAt || data.timestamp || data.updatedAt)
+        } as StartupJourneyPost;
+      });
+      list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      callback(list);
+    }, () => callback([]));
+  },
+  async deletePost(postId: string): Promise<void> {
+    if (!db) return;
+    await deleteDoc(doc(db, "startup_journey_posts", postId));
+  }
+};
+
+export const founderFeedbackDb = {
+  subscribeAll(callback: (items: any[]) => void): () => void {
+    if (!db) { callback([]); return () => {}; }
+    const colRef = collection(db, "founder_feedback");
+    return onSnapshot(colRef, (snap) => {
+      const list = snap.docs
+        .map(d => ({ id: d.id, ...d.data() }))
+        .filter((item: any) => item.type === "forgot_passcode")
+        .sort((a: any, b: any) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+      callback(list);
+    }, () => callback([]));
+  },
+  async updateStatus(docId: string, status: "open" | "resolved"): Promise<void> {
+    if (!db || !docId) return;
+    await updateDoc(doc(db, "founder_feedback", docId), {
+      status,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+};
+
+export const appLogsDb = {
+  async writeLog(entry: any): Promise<void> {
+    if (!db || !entry?.id) return;
+    const streamRef = doc(db, "system_settings", "app_logs_stream");
+    const snap = await getDoc(streamRef).catch(() => null);
+    const prev: any[] = snap && snap.exists() && Array.isArray(snap.data()?.logs) ? snap.data().logs : [];
+    const next = [entry, ...prev.filter((l: any) => l?.id !== entry.id)].slice(0, 150);
+    await setDoc(streamRef, { logs: next, updatedAt: new Date().toISOString() }, { merge: true });
+  },
+  subscribeRecent(callback: (items: any[]) => void): () => void {
+    if (!db) { callback([]); return () => {}; }
+    const streamRef = doc(db, "system_settings", "app_logs_stream");
+    return onSnapshot(
+      streamRef,
+      (snap) => {
+        if (snap.exists() && Array.isArray(snap.data()?.logs)) {
+          callback(snap.data().logs);
+        } else {
+          callback([]);
+        }
+      },
+      () => callback([])
+    );
+  }
+};
+
 export const startupCommunitiesDb = {
+
   async loadAll(): Promise<StartupCommunity[]> {
     if (!db) return localCommunities;
     try {

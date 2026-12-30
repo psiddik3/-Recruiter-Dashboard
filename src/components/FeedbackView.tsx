@@ -24,6 +24,7 @@ export interface RecruiterFeedbackItem {
   recruiterId: string;
   recruiterName: string;
   recruiterEmail?: string;
+  communityId?: string;
   subject: string;
   status: "open" | "resolved";
   createdAt: string;
@@ -38,6 +39,7 @@ interface FeedbackViewProps {
   feedbacks: RecruiterFeedbackItem[];
   onSaveFeedbacks: (updated: RecruiterFeedbackItem[]) => void;
   onOpenRecruiterDetails?: (recruiterId: string) => void;
+  onOpenStartupCommunities?: (communityId?: string) => void;
 }
 
 export default function FeedbackView({
@@ -47,6 +49,7 @@ export default function FeedbackView({
   feedbacks,
   onSaveFeedbacks,
   onOpenRecruiterDetails,
+  onOpenStartupCommunities,
 }: FeedbackViewProps) {
   const [subject, setSubject] = useState("");
   const [messageText, setMessageText] = useState("");
@@ -188,13 +191,13 @@ export default function FeedbackView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
-        <div>
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-200 pb-4">
+        <div className="min-w-0">
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2">
-            <MessageSquare className="w-5 h-5 text-indigo-600" />
-            {isAdminMode ? "Recruiter Feedback & Support" : "Feedback & Support"}
+            <MessageSquare className="w-5 h-5 text-[#097BFC] shrink-0" />
+            <span>{isAdminMode ? "Recruiter Feedback & Support" : "Feedback & Support"}</span>
           </h1>
-          <p className="text-xs text-slate-500 font-semibold mt-0.5">
+          <p className="text-xs text-slate-500 font-semibold mt-0.5 leading-relaxed">
             {isAdminMode
               ? "Review recruiter issues, inspect screenshots/documents, and chat directly with recruiters."
               : "Share feedback, report issues with screenshots or documents, and chat with the Founder Admin."}
@@ -204,9 +207,9 @@ export default function FeedbackView({
           <button
             type="button"
             onClick={() => setShowMessagesDrawer((prev) => !prev)}
-            className={`px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-2 transition-colors cursor-pointer shrink-0 ${
+            className={`px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-2 transition-colors cursor-pointer shrink-0 whitespace-nowrap self-start md:self-auto ${
               showMessagesDrawer
-                ? "bg-indigo-600 text-white shadow-sm"
+                ? "bg-[#097BFC] text-white shadow-sm"
                 : "bg-slate-900 hover:bg-slate-800 text-white"
             }`}
           >
@@ -382,13 +385,22 @@ export default function FeedbackView({
                     <span className="bg-slate-800 text-white text-[9px] font-black px-2 py-0.5 rounded-sm">
                       ID: #{selectedThread.recruiterId}
                     </span>
-                    {isAdminMode && onOpenRecruiterDetails && (
+                    {isAdminMode && onOpenRecruiterDetails && !selectedThread.communityId && (
                       <button
                         type="button"
                         onClick={() => onOpenRecruiterDetails(selectedThread.recruiterId)}
                         className="text-indigo-700 hover:text-indigo-900 font-extrabold text-[11px] flex items-center gap-1 underline cursor-pointer"
                       >
                         Open Recruiter Details <ExternalLink className="w-3 h-3" />
+                      </button>
+                    )}
+                    {isAdminMode && onOpenStartupCommunities && selectedThread.communityId && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenStartupCommunities(selectedThread.communityId)}
+                        className="text-indigo-700 hover:text-indigo-900 font-extrabold text-[11px] flex items-center gap-1 underline cursor-pointer"
+                      >
+                        Open Startup Communities <ExternalLink className="w-3 h-3" />
                       </button>
                     )}
                   </div>

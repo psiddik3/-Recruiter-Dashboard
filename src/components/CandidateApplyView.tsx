@@ -9,7 +9,7 @@ import { INITIAL_JOBS } from "../data";
 import { applicantsDb, portalDb } from "../lib/firebase";
 import { calculateAtsScore } from "../lib/atsScore";
 import { localResumeStorage } from "../lib/localResumeStorage";
-import { formatTitleCase, sanitizeHtml } from "../lib/formatUtils";
+import { formatTitleCase, sanitizeHtml, buildApplyUrl } from "../lib/formatUtils";
 import {
   DEFAULT_ADMIN_RECRUITER_ID,
   isValidSixDigitJobId,
@@ -236,6 +236,7 @@ export default function CandidateApplyView({
   const [successCategoryFilter, setSuccessCategoryFilter] = useState<string>("all");
   const [previewJobModal, setPreviewJobModal] = useState<Job | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [activeApplyTab, setActiveApplyTab] = useState<"overview" | "apply">("overview");
 
   // Strict validation: both jobId and recruiterId must be 6-digit IDs and belong to the exact same job opening
   const isInvalidOpeningUrl = (() => {
@@ -253,13 +254,6 @@ export default function CandidateApplyView({
     if (!expectedRecruiterId || String(expectedRecruiterId).trim() !== cleanRecId) {
       return true;
     }
-    if (
-      teamRecruiters.length > 0 &&
-      cleanRecId !== DEFAULT_ADMIN_RECRUITER_ID &&
-      !teamRecruiters.some(tr => String(tr.id).trim() === cleanRecId)
-    ) {
-      return true;
-    }
     return false;
   })();
 
@@ -268,7 +262,7 @@ export default function CandidateApplyView({
       <div className="flex-1 min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6">
         <div className="bg-white border border-slate-200 rounded-3xl p-8 max-w-md w-full text-center shadow-sm">
           <p className="text-xs font-bold uppercase tracking-wider text-slate-500 animate-pulse">
-            Verifying Job Opening Link...
+            Loading...
           </p>
         </div>
       </div>
@@ -286,10 +280,10 @@ export default function CandidateApplyView({
             Invalid URL
           </span>
           <h2 className="text-2xl font-black text-slate-900 tracking-tight mb-2">
-            Invalid Opening URL
+            Invalid URL
           </h2>
           <p className="text-slate-600 text-xs sm:text-sm leading-relaxed mb-6">
-            This link is invalid because the 6-digit Job ID and 6-digit Recruiter ID do not match an authorized job opening. Please request a valid job link directly from the recruiter.
+            Invalid URL, please check again.
           </p>
           <a
             href="/"
@@ -643,7 +637,7 @@ ACADEMIC DEGREES & CERTIFICATIONS
       return;
     }
     const targetOwnerRecId = resolveJobOwnerRecruiterId(targetJob, teamRecruiters);
-    const nextJobUrl = `/apply?jobId=${targetJob.id}&recruiterId=${targetOwnerRecId}`;
+    const nextJobUrl = buildApplyUrl("", targetJob.id, targetOwnerRecId, targetJob.title);
     
     try {
       window.history.pushState({ isApply: true, jobId: targetJob.id }, "", nextJobUrl);
@@ -979,224 +973,254 @@ ACADEMIC DEGREES & CERTIFICATIONS
     );
   }
 
-  return (
-    <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col relative">
+  // Update browser tab title on Apply Form to "<Company Name> — <Job Title>" and keep job title slug in address bar URL
+  React.useEffect(() => {
+    if (selectedJob) {
+      document.title = `${actualCompanyName} — ${formatTitleCase(selectedJob.title)}`;
+      if (typeof window !== "undefined" && !isSubmitted && !window.location.pathname.includes("/apply/success")) {
+        const expectedPath = buildApplyUrl("", selectedJob.id, qRecruiterId || selectedJob.recruiterId, selectedJob.title);
+        const currentFull = `${window.location.pathname}${window.location.search}`;
+        if (currentFull !== expectedPath && window.location.pathname.includes("/apply")) {
+          try {
+            window.history.replaceState({}, "", expectedPath);
+          } catch {}
+        }
+      }
+    } else {
+      document.title = actualCompanyName || "Recruit CRM";
+    }
+  }, [selectedJob, actualCompanyName, qRecruiterId, isSubmitted]);
 
-      {/* Top Careers Brand Bar */}
-      <header className="bg-white border-b border-slate-200 py-2.5 px-3 sm:px-6 sticky top-0 z-30">
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            {displayCompanyLogo ? (
-              <div className="w-9 h-9 rounded-lg overflow-hidden flex items-center justify-center bg-white border border-slate-200 shrink-0">
-                <img src={displayCompanyLogo} alt={actualCompanyName} className="w-full h-full object-contain" referrerPolicy="no-referrer" />
-              </div>
-            ) : (
-              <div className="w-9 h-9 rounded-lg bg-slate-900 flex items-center justify-center text-white font-black text-sm shrink-0">
-                {actualCompanyName.charAt(0).toUpperCase()}
-              </div>
+  return (
+    <div className="min-h-screen bg-white text-slate-800 flex flex-col relative">
+
+      {/* Mockup 4 Header: Brand + Apply Now, Role Title, and Guided Tabs */}
+      <header className="bg-white border-b border-slate-200 px-4 sm:px-8 pt-4 sticky top-0 z-30">
+        <div className="max-w-3xl mx-auto space-y-3.5">
+          {/* Row 1: Brand + Apply Now (Zero Overlap) */}
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {displayCompanyLogo ? (
+                <div className="w-9 h-9 rounded-xl overflow-hidden flex items-center justify-center bg-white border border-slate-200 shrink-0">
+                  <img src={displayCompanyLogo} alt={actualCompanyName} className="w-full h-full object-contain" referrerPolicy="no-referrer" />
+                </div>
+              ) : (
+                <div className="w-9 h-9 rounded-xl bg-[#097BFC] flex items-center justify-center text-white font-bold text-sm shrink-0">
+                  {actualCompanyName.charAt(0).toUpperCase()}
+                </div>
+              )}
+              <span className="text-xs sm:text-sm font-extrabold tracking-tight text-slate-900 uppercase truncate">{actualCompanyName}</span>
+            </div>
+            {selectedJob && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveApplyTab("apply");
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                className="bg-[#097BFC] hover:bg-[#0258EC] text-white text-xs font-semibold px-4 py-2 rounded-lg cursor-pointer shrink-0 shadow-xs transition-colors"
+              >
+                Apply Now
+              </button>
             )}
-            <span className="text-xs sm:text-sm font-black tracking-tight text-slate-900 uppercase truncate">{actualCompanyName}</span>
           </div>
-          <span className="text-[9px] font-black text-slate-500 bg-slate-100 px-2.5 py-1 rounded border border-slate-200/70 uppercase tracking-wider shrink-0">
-            Active Workspace Direct Link
-          </span>
+
+          {/* Row 2: Job Title + Clean Subtitle */}
+          {selectedJob && (
+            <div className="space-y-1">
+              <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight leading-snug break-words">
+                {formatTitleCase(selectedJob.title)}
+              </h1>
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 font-medium">
+                <span>{selectedJob.location || "Remote"}</span>
+                <span className="text-slate-300">•</span>
+                <span className="text-slate-800 font-semibold">
+                  {selectedJob.salary && !String(selectedJob.salary).trim().startsWith("₹") && /\d/.test(String(selectedJob.salary))
+                    ? `₹ ${selectedJob.salary}`
+                    : selectedJob.salary}
+                </span>
+                <span className="text-slate-300">•</span>
+                <span className="text-slate-700 font-semibold">
+                  {getDaysRemaining(selectedJob)} {getDaysRemaining(selectedJob) === 1 ? "Day" : "Days"} Left
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Row 3: Guided Tabs */}
+          <div className="flex gap-6 text-xs font-semibold pt-1">
+            <button
+              type="button"
+              onClick={() => setActiveApplyTab("overview")}
+              className={`pb-2.5 border-b-2 cursor-pointer transition-colors ${
+                activeApplyTab === "overview"
+                  ? "border-[#097BFC] text-[#097BFC]"
+                  : "border-transparent text-slate-400 hover:text-slate-700"
+              }`}
+            >
+              Role Overview
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveApplyTab("apply")}
+              className={`pb-2.5 border-b-2 cursor-pointer transition-colors ${
+                activeApplyTab === "apply"
+                  ? "border-[#097BFC] text-[#097BFC]"
+                  : "border-transparent text-slate-400 hover:text-slate-700"
+              }`}
+            >
+              Application Form
+            </button>
+          </div>
         </div>
       </header>
 
-      <main className="flex-1 max-w-6xl mx-auto w-full px-1.5 py-3 sm:p-6 md:p-8 grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-6 lg:gap-8 items-start">
-        {/* Left Column: Job Description details */}
-        <div className="lg:col-span-7 space-y-4 sm:space-y-6">
-          <div className="bg-white rounded-xl sm:rounded-3xl border border-slate-200 p-2.5 sm:p-6 md:p-8 shadow-xs sm:shadow-sm space-y-4 sm:space-y-6">
-            
-            {/* Job selector dropdown in case candidate wants to browse */}
-            {!qJobId && jobs.length > 1 && (
-              <div className="bg-indigo-50/50 rounded-xl sm:rounded-2xl p-2.5 sm:p-4 border border-indigo-100 space-y-2 mb-3 sm:mb-4">
-                <label className="block text-[10px] font-black text-indigo-900/60 uppercase tracking-wider">Browse Careers Openings</label>
-                <select
-                  value={selectedJobId}
-                  onChange={(e) => setSelectedJobId(Number(e.target.value) || e.target.value)}
-                  className="w-full border border-indigo-200 rounded-xl px-3 py-2 text-xs bg-white font-semibold text-slate-800 focus:outline-none"
-                >
-                  {jobs.filter(j => {
-                    return j.status !== "closed" && getDaysRemaining(j) > 0;
-                  }).map(j => (
-                    <option key={j.id} value={j.id}>{formatTitleCase(j.title)} — {j.location} ({j.dept})</option>
-                  ))}
-                </select>
-              </div>
-            )}
+      <main className="flex-1 max-w-3xl mx-auto w-full px-4 sm:px-8 py-6 sm:py-8">
+        {/* Tab 1: Role Overview */}
+        <div className={activeApplyTab === "overview" ? "block space-y-6" : "hidden"}>
+          {!qJobId && jobs.length > 1 && (
+            <div className="bg-slate-50 rounded-xl p-3 border border-slate-200 space-y-1.5">
+              <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">Browse Openings</label>
+              <select
+                value={selectedJobId}
+                onChange={(e) => setSelectedJobId(Number(e.target.value) || e.target.value)}
+                className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs bg-white font-semibold text-slate-800 focus:outline-none"
+              >
+                {jobs.filter(j => j.status !== "closed" && getDaysRemaining(j) > 0).map(j => (
+                  <option key={j.id} value={j.id}>{formatTitleCase(j.title)} — {j.location} ({j.dept})</option>
+                ))}
+              </select>
+            </div>
+          )}
 
-            {selectedJob ? (
-              <div className="space-y-4 sm:space-y-6">
-                <div className="space-y-1 sm:space-y-2">
-                  <span className="text-[9px] font-black tracking-widest text-indigo-600 uppercase bg-indigo-50 border border-indigo-100 rounded px-2 py-0.5 inline-block">
-                    {selectedJob.dept.split(" ").slice(0, 3).join(" ")} Department
+          {selectedJob ? (
+            <div className="space-y-6">
+              {/* Clean White 3x2 Metadata Grid (Department beside Live Window on the same row) */}
+              <div className="bg-white border-y border-slate-200 py-4 grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-4">
+                <div className="min-w-0">
+                  <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">Location</span>
+                  <span className="text-xs sm:text-sm font-semibold text-slate-900 mt-0.5 block break-words">{selectedJob.location}</span>
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">Salary Package</span>
+                  <span className="text-xs sm:text-sm font-semibold text-slate-900 mt-0.5 block break-words">
+                    {selectedJob.salary && !String(selectedJob.salary).trim().startsWith("₹") && /\d/.test(String(selectedJob.salary))
+                      ? `₹ ${selectedJob.salary}`
+                      : selectedJob.salary}
                   </span>
-                  <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
-                    {formatTitleCase(selectedJob.title)}
-                  </h1>
-                  <p className="text-xs text-slate-500 font-semibold uppercase tracking-wider flex items-center gap-1.5">
-                    {formatTitleCase(selectedJob.company)} &bull; {selectedJob.location || "Remote"}
-                  </p>
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">Type</span>
+                  <span className="text-xs sm:text-sm font-semibold text-slate-900 mt-0.5 block break-words">{selectedJob.employment}</span>
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">Experience</span>
+                  <span className="text-xs sm:text-sm font-semibold text-slate-900 mt-0.5 block break-words">{selectedJob.experience || "Not specified"}</span>
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
+                    {selectedJob.durationDays ? `${selectedJob.durationDays}-Day Live Window` : "30-Day Live Window"}
+                  </span>
+                  <span className="text-xs sm:text-sm font-semibold text-slate-900 mt-0.5 block">
+                    {getDaysRemaining(selectedJob)} {getDaysRemaining(selectedJob) === 1 ? "Day" : "Days"} Left
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">Department</span>
+                  <span className="text-xs sm:text-sm font-semibold text-slate-900 mt-0.5 block break-words leading-snug">{selectedJob.dept}</span>
+                </div>
+              </div>
+
+              {/* Job Description */}
+              <div className="space-y-5">
+                <div>
+                  <h3 className="font-bold text-slate-900 text-xs uppercase tracking-wider mb-2">Job Description</h3>
+                  {/<[a-z][\s\S]*>/i.test(selectedJob.description) ? (
+                    <div 
+                      className="text-xs sm:text-sm text-slate-600 leading-relaxed font-sans job-description-content whitespace-pre-line font-normal [&>strong]:font-bold [&>strong]:text-slate-900 [&>b]:font-bold [&>b]:text-slate-900 [&>p]:mb-2 [&_*]:!font-sans [&_*]:![font-family:inherit]"
+                      dangerouslySetInnerHTML={{ __html: sanitizeHtml(selectedJob.description) }}
+                    />
+                  ) : (
+                    <p className="text-xs sm:text-sm text-slate-600 leading-relaxed font-sans whitespace-pre-line">
+                      {selectedJob.description.split(/\*\*(.*?)\*\*/g).map((part, i) => i % 2 === 1 ? <strong key={i} className="font-bold text-slate-900">{part}</strong> : part)}
+                    </p>
+                  )}
                 </div>
 
-                {/* Job Metadata Pills */}
-                <div className="flex flex-wrap gap-2 sm:gap-x-6 sm:gap-y-4 bg-slate-50 border border-slate-100 rounded-xl sm:rounded-2xl p-2.5 sm:p-5">
-                  <div className="flex items-start gap-2 sm:gap-2.5 text-slate-600 min-w-[120px] sm:min-w-[140px] flex-1">
-                    <MapPin className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-slate-400 mt-0.5" />
-                    <div>
-                      <span className="text-[9px] font-black text-slate-400 uppercase tracking-wider leading-none mb-0.5 sm:mb-1 block whitespace-nowrap">Location</span>
-                      <span className="text-xs sm:text-sm font-bold text-slate-800 block whitespace-nowrap">{selectedJob.location}</span>
-                    </div>
-                  </div>
-                  <div className="flex items-start gap-2 sm:gap-2.5 text-slate-600 min-w-[120px] sm:min-w-[140px] flex-1">
-                    <DollarSign className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-slate-400 mt-0.5" />
-                    <div>
-                      <span className="text-[9px] font-black text-slate-400 uppercase tracking-wider leading-none mb-0.5 sm:mb-1 block whitespace-nowrap">Salary Package</span>
-                      <span className="text-xs sm:text-sm font-bold text-slate-800 block whitespace-nowrap">{selectedJob.salary}</span>
-                    </div>
-                  </div>
-                  <div className="flex items-start gap-2 sm:gap-2.5 text-slate-600 min-w-[120px] sm:min-w-[140px] flex-1">
-                    <Briefcase className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-slate-400 mt-0.5" />
-                    <div>
-                      <span className="text-[9px] font-black text-slate-400 uppercase tracking-wider leading-none mb-0.5 sm:mb-1 block whitespace-nowrap">Type</span>
-                      <span className="text-xs sm:text-sm font-bold text-slate-800 block whitespace-nowrap">{selectedJob.employment}</span>
-                    </div>
-                  </div>
-                  <div className="flex items-start gap-2 sm:gap-2.5 text-slate-600 min-w-[120px] sm:min-w-[140px] flex-1">
-                    <Calendar className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-slate-400 mt-0.5" />
-                    <div>
-                      <span className="text-[9px] font-black text-slate-400 uppercase tracking-wider leading-none mb-0.5 sm:mb-1 block whitespace-nowrap">Experience</span>
-                      <span className="text-xs sm:text-sm font-bold text-slate-800 block whitespace-nowrap">{selectedJob.experience || "Not specified"}</span>
-                    </div>
-                  </div>
-                  <div className="flex items-start gap-2 sm:gap-2.5 text-slate-600 min-w-[120px] sm:min-w-[140px] flex-1">
-                    <Briefcase className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-slate-400 mt-0.5" />
-                    <div>
-                      <span className="text-[9px] font-black text-slate-400 uppercase tracking-wider leading-none mb-0.5 sm:mb-1 block whitespace-nowrap">Department</span>
-                      <span className="text-xs sm:text-sm font-bold text-slate-800 block whitespace-nowrap">{selectedJob.dept}</span>
-                    </div>
-                  </div>
-                  <div className="flex items-start gap-2 sm:gap-2.5 text-slate-600 min-w-[120px] sm:min-w-[140px] flex-1">
-                    <Calendar className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-indigo-500 mt-0.5" />
-                    <div>
-                      <span className="text-[9px] font-black text-slate-400 uppercase tracking-wider leading-none mb-0.5 sm:mb-1 block whitespace-nowrap">
-                        {selectedJob.durationDays ? `${selectedJob.durationDays}-Day Live Window` : "Live Window"}
-                      </span>
-                      <span className="text-xs sm:text-sm font-extrabold text-indigo-700 block whitespace-nowrap">
-                        {getDaysRemaining(selectedJob)} {getDaysRemaining(selectedJob) === 1 ? 'Day' : 'Days'} Left
-                      </span>
-                    </div>
-                  </div>
-                  
-                </div>
-
-                {/* Core Job Description details */}
-                <div className="space-y-4 pt-3 sm:pt-4 border-t border-slate-100">
+                {selectedJob.skills && selectedJob.skills.length > 0 && (
                   <div>
-                    <h3 className="font-extrabold text-slate-900 text-xs sm:text-sm mb-1.5 sm:mb-2 uppercase tracking-tight">Primary Job Profile</h3>
-                    {/<[a-z][\s\S]*>/i.test(selectedJob.description) ? (
-                      <div 
-                        className="text-xs text-slate-600 leading-relaxed font-sans job-description-content whitespace-pre-line font-medium [&>strong]:font-extrabold [&>strong]:text-slate-900 [&>b]:font-extrabold [&>b]:text-slate-900 [&>p]:mb-2 [&_*]:!font-sans [&_*]:![font-family:inherit]"
-                        dangerouslySetInnerHTML={{ __html: sanitizeHtml(selectedJob.description) }}
-                      />
-                    ) : (
-                      <p className="text-xs text-slate-600 leading-relaxed font-sans whitespace-pre-line font-medium">
-                        {selectedJob.description.split(/\*\*(.*?)\*\*/g).map((part, i) => i % 2 === 1 ? <strong key={i} className="font-extrabold text-slate-900">{part}</strong> : part)}
-                      </p>
-                    )}
-                  </div>
-
-                  <div>
-                    <h3 className="font-extrabold text-slate-900 text-xs sm:text-sm mb-1.5 sm:mb-2 uppercase tracking-tight">Key Required Competencies</h3>
+                    <h3 className="font-bold text-slate-900 text-xs uppercase tracking-wider mb-2">Key Required Competencies</h3>
                     <div className="flex flex-wrap gap-1.5">
                       {selectedJob.skills.map((s, idx) => (
-                        <span key={idx} className="bg-slate-100 text-slate-700 text-[10px] sm:text-[11px] font-semibold px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-md sm:rounded-lg border border-slate-200/50">
+                        <span key={idx} className="bg-slate-100 text-slate-700 text-xs font-medium px-2.5 py-1 rounded-md border border-slate-200/70">
                           {s}
                         </span>
                       ))}
                     </div>
                   </div>
+                )}
 
+                {selectedJob.benefits && selectedJob.benefits.trim() && (
                   <div>
-                    <h3 className="font-extrabold text-slate-900 text-xs sm:text-sm mb-1.5 sm:mb-2 uppercase tracking-tight">Corporate Benefits & Perks</h3>
-                    <p className="text-xs text-slate-600 leading-relaxed font-sans font-medium">
+                    <h3 className="font-bold text-slate-900 text-xs uppercase tracking-wider mb-2">Benefits &amp; Perks</h3>
+                    <p className="text-xs sm:text-sm text-slate-600 leading-relaxed font-sans">
                       {selectedJob.benefits}
                     </p>
                   </div>
-                </div>
+                )}
               </div>
-            ) : (
-              /* Silicon Valley Shimmer Skeleton Loading State */
-              <div className="space-y-6 animate-pulse">
-                <div className="space-y-2.5">
-                  <div className="h-5 w-28 bg-slate-200 rounded-md"></div>
-                  <div className="h-8 w-3/4 bg-slate-200 rounded-xl"></div>
-                  <div className="h-4 w-44 bg-slate-100 rounded"></div>
-                </div>
 
-                {/* Metadata Pills Skeleton */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 bg-slate-50 border border-slate-100 rounded-2xl p-3 sm:p-4">
-                  {[1, 2, 3, 4, 5, 6].map((i) => (
-                    <div key={i} className="flex items-center gap-2 p-2 bg-white rounded-xl border border-slate-100 shadow-xs">
-                      <div className="w-5 h-5 rounded-lg bg-slate-200 shrink-0"></div>
-                      <div className="space-y-1 w-full">
-                        <div className="h-2 w-10 bg-slate-200 rounded"></div>
-                        <div className="h-3 w-14 bg-slate-200 rounded"></div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Description Lines Skeleton */}
-                <div className="space-y-4 pt-4 border-t border-slate-100">
-                  <div className="space-y-2">
-                    <div className="h-4 w-36 bg-slate-200 rounded"></div>
-                    <div className="h-3.5 bg-slate-100 rounded w-full"></div>
-                    <div className="h-3.5 bg-slate-100 rounded w-11/12"></div>
-                    <div className="h-3.5 bg-slate-100 rounded w-4/5"></div>
+              {/* Bottom Bar: Contact Name + Continue to Application */}
+              <div className="pt-5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-full bg-slate-100 border border-slate-200 text-slate-800 font-bold flex items-center justify-center text-[10px] uppercase shrink-0">
+                    {associatedRecruiter.name.slice(0, 2).toUpperCase()}
                   </div>
-                  <div className="space-y-2 pt-2">
-                    <div className="h-4 w-40 bg-slate-200 rounded"></div>
-                    <div className="flex gap-2">
-                      <div className="h-6 w-20 bg-slate-100 rounded-lg"></div>
-                      <div className="h-6 w-24 bg-slate-100 rounded-lg"></div>
-                      <div className="h-6 w-16 bg-slate-100 rounded-lg"></div>
-                    </div>
-                  </div>
+                  <span className="text-xs font-semibold text-slate-900">{associatedRecruiter.name}</span>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveApplyTab("apply");
+                    window.scrollTo({ top: 0, behavior: "smooth" });
+                  }}
+                  className="bg-[#097BFC] hover:bg-[#0258EC] text-white text-xs font-semibold px-5 py-2.5 rounded-lg cursor-pointer shadow-xs transition-colors"
+                >
+                  Continue to Application →
+                </button>
               </div>
-            )}
-
-          </div>
+            </div>
+          ) : (
+            <div className="py-12 text-center text-xs text-slate-400 font-semibold animate-pulse">Loading...</div>
+          )}
         </div>
 
-        {/* Right Column: Application form */}
-        <div className="lg:col-span-5 bg-white rounded-xl sm:rounded-3xl border border-slate-200 p-2.5 sm:p-6 md:p-7 shadow-xs sm:shadow-sm space-y-4 sm:space-y-6 h-fit sticky lg:top-24">
-          <div className="border-b border-slate-100 pb-2.5 sm:pb-3">
-            <h2 className="font-extrabold text-slate-900 text-sm sm:text-base">
+        {/* Tab 2: Application Form */}
+        <div className={activeApplyTab === "apply" ? "block max-w-xl space-y-5" : "hidden"}>
+          <div className="border-b border-slate-100 pb-3">
+            <h2 className="font-bold text-slate-900 text-base">
               {qJobId && !selectedJob
-                ? "Connecting Application Portal"
+                ? "Loading Application"
                 : selectedJob?.externalApplyUrl && selectedJob.externalApplyUrl.trim()
-                ? "Company Career Portal"
-                : "Instant Application Form"}
+                ? "Company Job Portal"
+                : "Application Form"}
             </h2>
-            <p className="text-[9px] sm:text-[10px] text-slate-400 font-bold uppercase tracking-wider ">
+            <p className="text-xs text-slate-500 mt-0.5">
               {qJobId && !selectedJob
-                ? "Verifying job details..."
+                ? "Please wait..."
                 : selectedJob?.externalApplyUrl && selectedJob.externalApplyUrl.trim()
                 ? `Direct application on ${selectedJob.company || "company"}'s portal`
-                : "Submit details to apply directly"}
+                : "Fill in your details below to apply directly."}
             </p>
           </div>
 
           {qJobId && !selectedJob ? (
             <div className="py-12 flex flex-col items-center justify-center text-center space-y-3">
-              <div className="w-8 h-8 border-3 border-indigo-600 border-t-transparent rounded-full animate-spin"></div>
-              <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Verifying Application Portal...</p>
+              <div className="w-8 h-8 border-3 border-[#097BFC] border-t-transparent rounded-full animate-spin"></div>
+              <p className="text-xs font-semibold text-slate-500">Loading...</p>
             </div>
           ) : selectedJob?.externalApplyUrl && selectedJob.externalApplyUrl.trim() ? (
-            <div className="bg-indigo-50/90 border-2 border-indigo-200 rounded-2xl p-4 sm:p-6 text-center space-y-3.5 animate-in fade-in duration-200">
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 sm:p-6 text-center space-y-3.5">
               <div className="text-xs font-black text-indigo-950 uppercase tracking-tight">External Career Portal Opening</div>
               <p className="text-xs text-indigo-800 font-medium leading-relaxed">
                 {selectedJob.company} collects direct candidate responses on their official careers portal.
@@ -1346,7 +1370,7 @@ ACADEMIC DEGREES & CERTIFICATIONS
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className={`w-full bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-xs rounded-xl py-3 transition-colors shadow-md focus:outline-none flex items-center justify-center gap-1.5 cursor-pointer uppercase tracking-wider ${
+                className={`w-full bg-[#097BFC] hover:bg-[#0258EC] text-white font-semibold text-xs rounded-lg py-3 transition-colors shadow-xs focus:outline-none flex items-center justify-center gap-1.5 cursor-pointer ${
                   isSubmitting ? "opacity-75 cursor-not-allowed" : ""
                 }`}
               >
@@ -1360,22 +1384,20 @@ ACADEMIC DEGREES & CERTIFICATIONS
                   </span>
                 ) : (
                   <>
-                    Submit Careers Application <ArrowUpRight className="w-4 h-4" />
+                    Submit Application <ArrowUpRight className="w-4 h-4" />
                   </>
                 )}
               </button>
             </form>
           )}
 
-          {/* Assigned Recruiter Footnote Info Card */}
+          {/* Contact Name Footnote */}
           <div className="pt-4 border-t border-slate-100 flex items-center gap-3">
-            <div className="w-9 h-9 rounded-full bg-indigo-50 border border-indigo-100 text-indigo-700 font-extrabold flex items-center justify-center text-[10px] uppercase shadow-inner shrink-0">
+            <div className="w-9 h-9 rounded-full bg-slate-100 border border-slate-200 text-slate-800 font-extrabold flex items-center justify-center text-[10px] uppercase shrink-0">
               {associatedRecruiter.name.slice(0, 2).toUpperCase()}
             </div>
             <div className="min-w-0">
-              <span className="text-[9px] font-black tracking-wider text-slate-400 uppercase block">Assigned Talent Partner</span>
-              <p className="text-xs font-bold text-slate-800 leading-tight">{associatedRecruiter.name}</p>
-              <p className="text-[10px] text-slate-400 font-medium truncate">{associatedRecruiter.designation}</p>
+              <p className="text-xs font-bold text-slate-900 leading-tight truncate">{associatedRecruiter.name}</p>
             </div>
           </div>
         </div>

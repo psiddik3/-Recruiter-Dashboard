@@ -6,3 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+recruit_crm_backup_*/
+src_backup_*/
+clean-firebase-links.ts
+dump.ts
+fix-links.ts

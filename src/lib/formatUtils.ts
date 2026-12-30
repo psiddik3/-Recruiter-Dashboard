@@ -25,6 +25,32 @@ export function formatTitleCase(str: string): string {
 }
 
 /**
+ * Convert a job title into a clean URL-safe slug for SEO/indexing.
+ */
+export function slugifyJobTitle(title?: string): string {
+  const slug = String(title || "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/(^-|-$)/g, "");
+  return slug || "job";
+}
+
+/**
+ * Build an SEO-friendly Apply Form URL containing the job title slug, jobId, and recruiterId.
+ */
+export function buildApplyUrl(
+  origin: string,
+  jobId: string | number,
+  recruiterId?: string | number,
+  jobTitle?: string
+): string {
+  const slug = slugifyJobTitle(jobTitle);
+  const recPart = recruiterId ? `&recruiterId=${recruiterId}` : "";
+  return `${origin}/apply/${slug}?jobId=${jobId}${recPart}`;
+}
+
+/**
  * Capitalize first letter of every line/sentence
  */
 export function formatSentenceCapitalization(text: string): string {
@@ -97,4 +123,19 @@ export const sanitizeHtml = (html: string): string => {
     .replace(/<(iframe|object|embed|link|meta)[^>]*\/?>/gi, "")
     .replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
     .replace(/javascript\s*:/gi, "");
+};
+
+export const stripHtmlToText = (html: string): string => {
+  if (!html) return "";
+  return sanitizeHtml(html)
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<\/(p|div|li|h[1-6])>/gi, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/\s+/g, " ")
+    .trim();
 };

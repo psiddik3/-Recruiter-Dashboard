@@ -2,13 +2,13 @@ import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { Eye, EyeOff, 
   LayoutDashboard, Briefcase, Share2, Users, Settings, LogOut, Globe,
   Mail, X, Send, Check, Sparkles, UserCheck, AlertCircle, Shield, Lock, Unlock, User, RefreshCw, CheckCircle2
-, PartyPopper, ArrowRight, UserPlus, Grid, PieChart, Bell, Clock, Menu, Rocket} from "lucide-react";
+, PartyPopper, ArrowRight, UserPlus, Grid, PieChart, Bell, Clock, Menu, Rocket, Search} from "lucide-react";
 import { Job, Candidate, Recruiter, EmailTemplate, ViewType } from "./types";
 import { INITIAL_JOBS, INITIAL_CANDIDATES, INITIAL_TEMPLATES } from "./data";
 import { portalDb, applicantsDb } from "./lib/firebase";
 import { configDb } from "./lib/configDb";
 import { calculateAtsScore } from "./lib/atsScore";
-import { formatTitleCase, getCandidateResponseTimestamp } from "./lib/formatUtils";
+import { formatTitleCase, getCandidateResponseTimestamp, buildApplyUrl } from "./lib/formatUtils";
 import {
   DEFAULT_PRIMARY_RECRUITER_ID,
   DEFAULT_ADMIN_RECRUITER_ID,
@@ -36,7 +36,10 @@ import HomeFeedManager from "./components/HomeFeedManager";
 import CommunityFeedManager from "./components/CommunityFeedManager";
 import StartupFeedManager from "./components/StartupFeedManager";
 import StartupCommunityManager from "./components/StartupCommunityManager";
+import DiscoverStartupsManager from "./components/DiscoverStartupsManager";
 import FeedbackView, { RecruiterFeedbackItem } from "./components/FeedbackView";
+import AppLogsManager from "./components/AppLogsManager";
+import { logAppEvent } from "./lib/appLogger";
 
 const slugify = (text: string) => {
   return text
@@ -107,19 +110,81 @@ export default function App() {
   const [recruiterFeedbacks, setRecruiterFeedbacks] = useState<RecruiterFeedbackItem[]>(() => {
     try {
       const saved = localStorage.getItem("recruit_crm_recruiter_feedback_v1");
-      return saved ? JSON.parse(saved) : [];
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed.filter((f: any) => !String(f?.id || "").startsWith("fp_")) : [];
     } catch {
       return [];
     }
   });
   const [highlightedRecruiterId, setHighlightedRecruiterId] = useState<string | null>(null);
+  const [highlightedCommunityId, setHighlightedCommunityId] = useState<string | null>(null);
+  const [forgotPasscodeFeedbacks, setForgotPasscodeFeedbacks] = useState<RecruiterFeedbackItem[]>([]);
+  const [seenFeedbackIds, setSeenFeedbackIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    let unsub: (() => void) | undefined;
+    import("./lib/firebase").then(({ founderFeedbackDb }) => {
+      if (founderFeedbackDb) {
+        unsub = founderFeedbackDb.subscribeAll((items) => {
+          const mapped: RecruiterFeedbackItem[] = items.map((it: any) => ({
+            id: `fp_${it.id}`,
+            recruiterId: it.communityId || "community",
+            recruiterName: it.communityName || "Startup Community",
+            recruiterEmail: it.email || "",
+            communityId: it.communityId || it.id,
+            subject: `Forgot Passcode — ${it.communityName || "Startup Community"}`,
+            status: it.status === "resolved" ? "resolved" : "open",
+            createdAt: it.createdAt || new Date().toISOString(),
+            updatedAt: it.updatedAt || it.createdAt || new Date().toISOString(),
+            messages: [
+              {
+                id: `msg_${it.id}`,
+                senderRole: "recruiter",
+                senderName: it.communityName || "Community Founder",
+                text: `Phone: ${it.phone || "N/A"}\nEmail: ${it.email || "N/A"}`,
+                createdAt: it.createdAt || new Date().toISOString(),
+              },
+            ],
+          }));
+          setForgotPasscodeFeedbacks(mapped);
+        });
+      }
+    });
+    return () => { if (unsub) unsub(); };
+  }, []);
 
   const handleSaveFeedbacks = (updated: RecruiterFeedbackItem[]) => {
-    setRecruiterFeedbacks(updated);
+    const fpItems = updated.filter(f => f.id.startsWith("fp_"));
+    const pureRecruiterFeedbacks = updated.filter(f => !f.id.startsWith("fp_"));
+
+    // Sync any status changes on forgot_passcode items back to Firestore instead of duplicating into recruiterFeedbacks
+    if (fpItems.length > 0) {
+      setForgotPasscodeFeedbacks(fpItems);
+      fpItems.forEach((item) => {
+        const prev = forgotPasscodeFeedbacks.find(p => p.id === item.id);
+        if (prev && prev.status !== item.status) {
+          const rawId = item.id.replace(/^fp_/, "");
+          import("./lib/firebase").then(({ founderFeedbackDb }) => {
+            founderFeedbackDb?.updateStatus(rawId, item.status).catch(() => {});
+          });
+          logAppEvent({
+            level: "info",
+            category: "feedback",
+            actorName: isAdminMode ? "Founder Admin" : "Recruiter",
+            actorRole: isAdminMode ? "founder" : "recruiter",
+            action: item.status === "resolved" ? "Feedback Marked Resolved" : "Feedback Reopened",
+            details: `${item.subject} (${item.recruiterName})`,
+            source: "App.tsx:handleSaveFeedbacks",
+          });
+        }
+      });
+    }
+
+    setRecruiterFeedbacks(pureRecruiterFeedbacks);
     try {
-      localStorage.setItem("recruit_crm_recruiter_feedback_v1", JSON.stringify(updated));
+      localStorage.setItem("recruit_crm_recruiter_feedback_v1", JSON.stringify(pureRecruiterFeedbacks));
     } catch {}
-    configDb.save({ recruiterFeedbacks: updated });
+    configDb.save({ recruiterFeedbacks: pureRecruiterFeedbacks });
   };
   
   // Custom template state
@@ -186,18 +251,31 @@ export default function App() {
     return localStorage.getItem("recruit_crm_logged_in_recruiter_id_v2");
   });
 
-  const [adminLoggedIn, setAdminLoggedIn] = useState<boolean>(() => {
-    const params = new URLSearchParams(typeof window !== "undefined" ? window.location.search : "");
-    const roleParam = params.get("role");
-    if (roleParam === "admin") return true;
-    return localStorage.getItem("recruit_crm_admin_logged_in_v2") === "true";
-  });
+  const AUTHORIZED_ADMIN_EMAILS = ["admin@spredone.in", "psiddik3@gmail.com"];
+
+  const [adminLoggedIn, setAdminLoggedIn] = useState<boolean>(false);
+
+  // Enforce real Firebase Auth session for Founder Admin (prevents localStorage or URL ?role=admin bypass)
+  useEffect(() => {
+    let unsub: (() => void) | undefined;
+    import("./lib/firebase").then(({ subscribeAuthState }) => {
+      if (subscribeAuthState) {
+        unsub = subscribeAuthState((user) => {
+          const email = user?.email ? String(user.email).toLowerCase() : "";
+          if (email && AUTHORIZED_ADMIN_EMAILS.includes(email)) {
+            setAdminLoggedIn(true);
+            try { localStorage.setItem("recruit_crm_admin_logged_in_v2", "true"); } catch {}
+          } else {
+            setAdminLoggedIn(false);
+            try { localStorage.removeItem("recruit_crm_admin_logged_in_v2"); } catch {}
+          }
+        });
+      }
+    });
+    return () => { if (unsub) unsub(); };
+  }, []);
 
   const isAdminMode = useMemo(() => {
-    const params = new URLSearchParams(typeof window !== "undefined" ? window.location.search : "");
-    const roleParam = params.get("role");
-    if (roleParam === "admin") return true;
-    if (roleParam === "recruiter") return false;
     return urlPath.startsWith("/admin");
   }, [urlPath]);
 
@@ -249,6 +327,7 @@ export default function App() {
     const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [showRecruiterPassword, setShowRecruiterPassword] = useState(false);
   const [showRegPassword, setShowRegPassword] = useState(false);
+  const [recruiterAuthTab, setRecruiterAuthTab] = useState<"signin" | "register">("signin");
   const [loginError, setLoginError] = useState("");
   const [loginSuccess, setLoginSuccess] = useState("");
   const [adminError, setAdminError] = useState("");
@@ -271,30 +350,67 @@ export default function App() {
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === "recruit_crm_recruiter_feedback_v1" && e.newValue) {
-        try { setRecruiterFeedbacks(JSON.parse(e.newValue)); } catch {}
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (Array.isArray(parsed)) {
+            setRecruiterFeedbacks(parsed.filter((f: any) => !String(f?.id || "").startsWith("fp_")));
+          }
+        } catch {}
       }
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
+  useEffect(() => {
+    const onWindowError = (event: ErrorEvent) => {
+      logAppEvent({
+        level: "error",
+        category: "system",
+        actorName: isAdminMode ? "Founder Admin" : (loggedInRecruiterId || "Guest"),
+        actorRole: isAdminMode ? "founder" : "recruiter",
+        action: "Runtime Error",
+        details: event.message || "Unhandled window error",
+        source: `${event.filename || "app"}:${event.lineno || 0}`,
+      });
+    };
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason instanceof Error ? event.reason.message : String(event.reason || "Unhandled promise rejection");
+      logAppEvent({
+        level: "error",
+        category: "system",
+        actorName: isAdminMode ? "Founder Admin" : (loggedInRecruiterId || "Guest"),
+        actorRole: isAdminMode ? "founder" : "recruiter",
+        action: "Async Error",
+        details: reason,
+        source: "window:unhandledrejection",
+      });
+    };
+    window.addEventListener("error", onWindowError);
+    window.addEventListener("unhandledrejection", onUnhandledRejection);
+    return () => {
+      window.removeEventListener("error", onWindowError);
+      window.removeEventListener("unhandledrejection", onUnhandledRejection);
+    };
+  }, [isAdminMode, loggedInRecruiterId]);
+
   const unreadFeedbackCount = useMemo(() => {
     if (isAdminMode) {
-      return recruiterFeedbacks.filter(f => f.status === "open" && f.messages[f.messages.length - 1]?.senderRole === "recruiter").length;
+      const recUnread = recruiterFeedbacks.filter(f => f.status === "open" && f.messages[f.messages.length - 1]?.senderRole === "recruiter").length;
+      const fpUnread = forgotPasscodeFeedbacks.filter(f => f.status === "open" && !seenFeedbackIds.includes(f.id)).length;
+      return recUnread + fpUnread;
     }
     const myRecId = loggedInRecruiterId || activeRecruiterId || "";
     return recruiterFeedbacks.filter(
       f => String(f.recruiterId) === String(myRecId) && f.messages[f.messages.length - 1]?.senderRole === "admin"
     ).length;
-  }, [recruiterFeedbacks, isAdminMode, loggedInRecruiterId, activeRecruiterId]);
+  }, [recruiterFeedbacks, forgotPasscodeFeedbacks, seenFeedbackIds, isAdminMode, loggedInRecruiterId, activeRecruiterId]);
 
   useEffect(() => {
-    if (unreadFeedbackCount > 0) {
-      document.title = `(${unreadFeedbackCount}) New Message • Recruit CRM`;
-    } else {
-      document.title = "Recruit CRM";
+    if (currentView === "feedback" && isAdminMode && forgotPasscodeFeedbacks.length > 0) {
+      setSeenFeedbackIds(prev => Array.from(new Set([...prev, ...forgotPasscodeFeedbacks.map(f => f.id)])));
     }
-  }, [unreadFeedbackCount]);
+  }, [currentView, isAdminMode, forgotPasscodeFeedbacks]);
 
   const [approvalRequest, setApprovalRequest] = useState<{
     id: string;
@@ -363,9 +479,41 @@ ${adminCompanyName || "Your Company Admin"} Network`);
 
   // Mobile Navigation Drawer Toggle
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [recruiterSearchOpen, setRecruiterSearchOpen] = useState(false);
+  const [recruiterSearchQuery, setRecruiterSearchQuery] = useState("");
+  const [showMandatoryLogoModal, setShowMandatoryLogoModal] = useState(false);
+  const [logoModalReason, setLogoModalReason] = useState<"reminder" | "publish_blocked">("reminder");
 
-  // Founder Console sub-view tab: "directory" (Recruiter Directory), "portal" (Public Job Portal), "home-feed" (Home Feed Moderation), "community-feed" (Community Feed Moderation), "startup-feed" (Spread One Startup Feed)
-  const [founderSubTab, setFounderSubTab] = useState<"directory" | "portal" | "home-feed" | "community-feed" | "startup-feed" | "startup-communities">("directory");
+  const VALID_FOUNDER_SUB_TABS = ["directory", "portal", "home-feed", "community-feed", "startup-feed", "startup-communities", "discover-startups", "app-logs"] as const;
+  type FounderSubTabType = typeof VALID_FOUNDER_SUB_TABS[number];
+
+  // Founder Console sub-view tab: persisted in URL (?tab=) and localStorage so page refresh stays on the active tab
+  const [founderSubTab, setFounderSubTab] = useState<FounderSubTabType>(() => {
+    if (typeof window !== "undefined") {
+      const urlTab = new URLSearchParams(window.location.search).get("tab") as FounderSubTabType | null;
+      if (urlTab && (VALID_FOUNDER_SUB_TABS as readonly string[]).includes(urlTab)) {
+        return urlTab;
+      }
+      const savedTab = localStorage.getItem("recruit_crm_founder_subtab_v1") as FounderSubTabType | null;
+      if (savedTab && (VALID_FOUNDER_SUB_TABS as readonly string[]).includes(savedTab)) {
+        return savedTab;
+      }
+    }
+    return "directory";
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("recruit_crm_founder_subtab_v1", founderSubTab);
+    } catch {}
+    if (typeof window !== "undefined" && window.location.pathname.includes("/founder-console")) {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("tab") !== founderSubTab) {
+        params.set("tab", founderSubTab);
+        window.history.replaceState({}, "", `${window.location.pathname}?${params.toString()}`);
+      }
+    }
+  }, [founderSubTab, currentView]);
 
   // Listen to popstate for single page routing behavior
   useEffect(() => {
@@ -424,6 +572,10 @@ ${adminCompanyName || "Your Company Admin"} Network`);
         setCurrentView("central-pool");
       } else if (path.includes("/founder-console") || path.includes("/recruiters")) {
         setCurrentView("founder-console");
+        const urlTab = params.get("tab") as FounderSubTabType | null;
+        if (urlTab && (VALID_FOUNDER_SUB_TABS as readonly string[]).includes(urlTab)) {
+          setFounderSubTab(urlTab);
+        }
       } else if (path.includes("/configuration") || path.includes("/settings")) {
         setCurrentView("settings");
       } else if (path.includes("/feedback")) {
@@ -776,6 +928,62 @@ ${adminCompanyName || "Your Company Admin"} Network`);
   const companyLogo = useMemo(() => {
     return isAdminMode ? adminCompanyLogo : recruiterCompanyLogo;
   }, [isAdminMode, adminCompanyLogo, recruiterCompanyLogo]);
+
+  // Keep browser tab favicon locked to SPRED ONE logo on every page
+  useEffect(() => {
+    const iconHref =
+      adminCompanyLogo && !adminCompanyLogo.startsWith("data:image/svg+xml")
+        ? adminCompanyLogo
+        : "/favicon.png";
+    let link = document.querySelector("link[rel~='icon']") as HTMLLinkElement | null;
+    if (!link) {
+      link = document.createElement("link");
+      link.rel = "icon";
+      document.head.appendChild(link);
+    }
+    link.href = iconHref;
+  }, [adminCompanyLogo]);
+
+  // Dynamic browser tab title: "SPRED ONE Recruit CRM Dashboard" on dashboard/home, and clean page name elsewhere (no repeated SPRED ONE suffix)
+  useEffect(() => {
+    if (currentView === "candidate-portal") return;
+    const isLoggedIn = isAdminMode ? adminLoggedIn : Boolean(loggedInRecruiterId);
+    let baseTitle = isLoggedIn ? "Spred one • Recruit CRM Dashboard" : "Spred one • Recruit CRM";
+    if (isLoggedIn) {
+      if (currentView === "jobs") {
+        baseTitle = "Openings & Alerts";
+      } else if (currentView === "ats-workspace") {
+        const activeJob = jobs.find((j) => j.id === selectedJobId);
+        baseTitle = activeJob ? `ATS: ${formatTitleCase(activeJob.title)}` : "ATS Workspace";
+      } else if (currentView === "talentpool") {
+        baseTitle = "Talent Pool";
+      } else if (currentView === "central-pool") {
+        baseTitle = "Central Pool";
+      } else if (currentView === "sharekit") {
+        baseTitle = "ShareKit";
+      } else if (currentView === "founder-console") {
+        const tabNames: Record<string, string> = {
+          directory: "Recruiter Directory",
+          portal: "Public Job Portal",
+          "home-feed": "Home Feed",
+          "community-feed": "Community Feed",
+          "startup-feed": "Startup Feed",
+          "startup-communities": "Startup Communities",
+          "discover-startups": "Discover Startups",
+          "app-logs": "System & App Logs",
+        };
+        baseTitle = tabNames[founderSubTab] || "Founder Console";
+      } else if (currentView === "settings") {
+        baseTitle = "Configuration";
+      } else if (currentView === "feedback") {
+        baseTitle = "Feedback";
+      } else if (currentView === "public-home") {
+        baseTitle = "SPRED ONE";
+      }
+    }
+
+    document.title = unreadFeedbackCount > 0 ? `(${unreadFeedbackCount}) New Message • ${baseTitle}` : baseTitle;
+  }, [unreadFeedbackCount, currentView, founderSubTab, selectedJobId, jobs, isAdminMode, adminLoggedIn, loggedInRecruiterId]);
 
   const [adminCompanyName, setAdminCompanyName] = useState<string>(() => {
     const saved = localStorage.getItem("recruit_crm_admin_company_name");
@@ -1153,7 +1361,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
           normalizedJobs.forEach((nj) => {
             if (nj.firebaseId) {
               const fbSource = firebaseJobs.find((fj: any) => fj.id === nj.firebaseId);
-              const expectedApplyLink = `https://recruiter.spredone.in/apply?jobId=${nj.id}&recruiterId=${nj.recruiterId}`;
+              const expectedApplyLink = buildApplyUrl("https://recruiter.spredone.in", nj.id, nj.recruiterId, nj.title);
               if (
                 fbSource &&
                 (String((fbSource as any).crmJobId) !== String(nj.id) ||
@@ -1297,9 +1505,12 @@ ${adminCompanyName || "Your Company Admin"} Network`);
           } catch (e) {}
         }
         if ((config as any).recruiterFeedbacks) {
-          setRecruiterFeedbacks((config as any).recruiterFeedbacks);
+          const cleanedFeedbacks = Array.isArray((config as any).recruiterFeedbacks)
+            ? (config as any).recruiterFeedbacks.filter((f: any) => !String(f?.id || "").startsWith("fp_"))
+            : [];
+          setRecruiterFeedbacks(cleanedFeedbacks);
           try {
-            localStorage.setItem("recruit_crm_recruiter_feedback_v1", JSON.stringify((config as any).recruiterFeedbacks));
+            localStorage.setItem("recruit_crm_recruiter_feedback_v1", JSON.stringify(cleanedFeedbacks));
           } catch (e) {}
         } else {
           const localPending = localStorage.getItem("recruit_crm_pending_registrations");
@@ -1440,7 +1651,41 @@ ${adminCompanyName || "Your Company Admin"} Network`);
   };
 
   // State Action Mutators
+  const hasUploadedRecruiterLogo = useMemo(() => {
+    if (isAdminMode) return true;
+    const logo = String(recruiter.companyLogo || "").trim();
+    return Boolean(logo && !logo.startsWith("data:image/svg+xml"));
+  }, [isAdminMode, recruiter.companyLogo]);
+
+  // Mandatory Logo Reminder: show up to 5 times every 24 hours for recruiters without an uploaded logo
+  useEffect(() => {
+    if (isAdminMode || !loggedInRecruiterId || hasUploadedRecruiterLogo || currentView === "settings" || currentView === "candidate-portal") {
+      return;
+    }
+    const key = `recruit_crm_logo_reminder_${loggedInRecruiterId}`;
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    try {
+      const raw = localStorage.getItem(key);
+      let data: { windowStart: number; count: number } = raw ? JSON.parse(raw) : { windowStart: now, count: 0 };
+      if (!data.windowStart || now - data.windowStart >= DAY_MS) {
+        data = { windowStart: now, count: 0 };
+      }
+      if (data.count < 5) {
+        data.count += 1;
+        localStorage.setItem(key, JSON.stringify(data));
+        setLogoModalReason("reminder");
+        setShowMandatoryLogoModal(true);
+      }
+    } catch {}
+  }, [isAdminMode, loggedInRecruiterId, hasUploadedRecruiterLogo, currentView]);
+
   const handleAddJob = (newJob: Job) => {
+    if (!isAdminMode && !hasUploadedRecruiterLogo) {
+      setLogoModalReason("publish_blocked");
+      setShowMandatoryLogoModal(true);
+      return;
+    }
     const validJobId = isValidSixDigitJobId(newJob.id) && !jobs.some(j => String(j.id) === String(newJob.id))
       ? Number(newJob.id)
       : generateUniqueSixDigitJobId(jobs.map(j => j.id));
@@ -1858,7 +2103,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
 
   return (
     <div className="min-h-screen bg-slate-50 font-sans text-slate-800 antialiased">
-      <div className="flex flex-col md:flex-row min-h-screen">
+      <div className={`flex flex-col lg:flex-row min-h-screen ${((!isAdminMode && !loggedInRecruiterId) || (isAdminMode && !adminLoggedIn)) ? "" : "lg:h-screen lg:overflow-hidden"}`}>
         
         {/* Side navigation rails & Mobile Sticky Header */}
         {((!isAdminMode && !loggedInRecruiterId) || (isAdminMode && !adminLoggedIn)) ? (
@@ -1866,256 +2111,292 @@ ${adminCompanyName || "Your Company Admin"} Network`);
           null
         ) : (
           <>
-            {/* MOBILE STICKY TOP HEADER WITH 3-LINE HAMBURGER MENU */}
-            <header className="md:hidden sticky top-0 z-40 bg-slate-900 border-b border-slate-800 text-white px-3 py-2.5 flex items-center justify-between shadow-md">
+            {/* MOBILE & TABLET STICKY TOP HEADER WITH LEFT 3-LINE HAMBURGER MENU */}
+            <header className="lg:hidden sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-slate-200/90 text-slate-900 px-3 py-2.5 flex items-center justify-between shadow-2xs">
               <div className="flex items-center gap-2.5 min-w-0">
-                {(isAdminMode ? companyLogo : recruiter.companyLogo) ? (
-                  <div className="w-8 h-8 rounded-lg bg-white flex items-center justify-center p-0.5 shadow-xs overflow-hidden shrink-0">
-                    <img src={isAdminMode ? companyLogo : recruiter.companyLogo} alt="Logo" className="w-full h-full object-contain" referrerPolicy="no-referrer" />
+                <button
+                  onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+                  className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 flex items-center justify-center transition-colors focus:outline-none border border-slate-200/80 active:scale-95 cursor-pointer shrink-0"
+                  title="Toggle Mobile Menu"
+                >
+                  {isMobileMenuOpen ? <X className="w-5 h-5 text-rose-500" /> : <Menu className="w-5 h-5 text-[#097BFC]" />}
+                </button>
+                {adminCompanyLogo ? (
+                  <div className="w-8 h-8 rounded-lg flex items-center justify-center overflow-hidden shrink-0">
+                    <img src={adminCompanyLogo} alt="SPRED ONE Logo" className="w-full h-full object-contain" referrerPolicy="no-referrer" />
                   </div>
                 ) : (
-                  <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center shadow-xs shrink-0">
+                  <div className="w-8 h-8 rounded-lg bg-[#097BFC] flex items-center justify-center shadow-xs shrink-0">
                     <Briefcase className="w-4 h-4 text-white" />
                   </div>
                 )}
-                <div className="truncate">
-                  <span className="text-xs font-black tracking-tight text-white block leading-none uppercase truncate">
-                    {isAdminMode ? companyName : recruiter.company}
+                <div className="min-w-0">
+                  <span className="text-sm font-semibold tracking-tight text-slate-950 block leading-snug truncate">
+                    {adminCompanyName && !/^spred\s*one$/i.test(adminCompanyName.trim()) ? adminCompanyName : "Spred one"}
                   </span>
-                  <span className="text-[9px] font-bold text-indigo-400 block tracking-wider uppercase mt-0.5">
+                  <span className="text-[9px] font-bold text-[#097BFC] block tracking-wider uppercase">
                     Recruit CRM
                   </span>
                 </div>
               </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-                  className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center transition-colors focus:outline-none border border-slate-700 active:scale-95 cursor-pointer"
-                  title="Toggle Mobile Menu"
-                >
-                  {isMobileMenuOpen ? <X className="w-5 h-5 text-rose-400" /> : <Menu className="w-5 h-5 text-indigo-400" />}
-                </button>
-              </div>
             </header>
 
-            {/* MOBILE DRAWER OVERLAY (Triggers when 3-line hamburger menu clicked) */}
+            {/* LEFT-SIDE LITE DARK BLACK GLASS DRAWER OVERLAY */}
             {isMobileMenuOpen && (
-              <div className="md:hidden fixed inset-x-0 top-[52px] bottom-0 bg-slate-900/98 backdrop-blur-md text-slate-300 z-50 overflow-y-auto p-4 flex flex-col justify-between border-t border-slate-800 animate-in slide-in-from-top-2 duration-200">
-                <div className="space-y-4">
-                  <div className="px-1 py-1 border-b border-slate-800 pb-3 flex items-center justify-between">
-                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">Navigation Menu</span>
-                    <span className="text-[9px] font-bold px-2 py-0.5 rounded bg-indigo-950 border border-indigo-800 text-indigo-300 uppercase">
-                      {isAdminMode ? "Founder Mode" : "Recruiter Portal"}
-                    </span>
-                  </div>
-
-                  <nav className="space-y-1">
-                    <button
-                      onClick={() => handleNavigatePath(isAdminMode ? "/admin/dashboard" : "/recruiter/dashboard")}
-                      className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                        currentView === "dashboard" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
-                      }`}
-                    >
-                      <LayoutDashboard className="w-4 h-4 text-indigo-300" /> Dashboard
-                    </button>
-
-                    <button
-                      onClick={() => handleNavigatePath(isAdminMode ? "/admin/openings" : "/recruiter/openings")}
-                      className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                        currentView === "jobs" || currentView === "ats-workspace" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
-                      }`}
-                    >
-                      <Briefcase className="w-4 h-4 text-indigo-300" /> Openings & ATS
-                    </button>
-
-                    {!isAdminMode && (
-                      <button
-                        onClick={() => handleNavigatePath("/recruiter/talentpool")}
-                        className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-3 transition-colors ${
-                          currentView === "talentpool" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
-                        }`}
-                      >
-                        <div className="flex items-center gap-3">
-                          <Users className="w-4 h-4 text-indigo-300" /> Talent Pool
+              <div className="lg:hidden fixed inset-0 z-50 flex">
+                {/* Left Drawer Panel: 75% on small mobile, 50% on larger mobile/tablet */}
+                <div className="relative z-10 w-[75%] sm:w-[50%] max-w-sm h-full bg-black/82 backdrop-blur-md text-white border-r border-white/10 shadow-2xl overflow-y-auto p-4 flex flex-col justify-between animate-in slide-in-from-left duration-200">
+                  <div className="space-y-4">
+                    <div className="px-1 py-1 border-b border-white/10 pb-3 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {adminCompanyLogo ? (
+                          <div className="w-8 h-8 rounded-lg flex items-center justify-center overflow-hidden shrink-0">
+                            <img src={adminCompanyLogo} alt="SPRED ONE Logo" className="w-full h-full object-contain" referrerPolicy="no-referrer" />
+                          </div>
+                        ) : (
+                          <div className="w-8 h-8 rounded-lg bg-[#097BFC] flex items-center justify-center shadow-xs shrink-0">
+                            <Briefcase className="w-4 h-4 text-white" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <span className="text-sm font-semibold tracking-tight text-white block leading-snug truncate">
+                            {adminCompanyName && !/^spred\s*one$/i.test(adminCompanyName.trim()) ? adminCompanyName : "Spred one"}
+                          </span>
+                          <span className="text-[9px] font-bold text-[#38BDF8] block tracking-wider uppercase">
+                            {isAdminMode ? "Founder Console" : "Recruit CRM"}
+                          </span>
                         </div>
-                        <span className="bg-indigo-500/30 text-indigo-100 text-[10px] font-black px-2 py-0.5 rounded-full border border-indigo-400/30">
-                          {visibleCandidates.length}
-                        </span>
-                      </button>
-                    )}
-
-                    {(isAdminMode || globalPoolEnabled || teamRecruiters.find(tr => tr.id === loggedInRecruiterId)?.accessScope === "global") && (
-                      <button
-                        onClick={() => handleNavigatePath(isAdminMode ? "/admin/centralpool" : "/recruiter/centralpool")}
-                        className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-3 transition-colors ${
-                          currentView === "central-pool" ? "bg-emerald-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
-                        }`}
-                      >
-                        <div className="flex items-center gap-3">
-                          <Globe className="w-4 h-4 text-emerald-400" /> Central Pool
-                        </div>
-                        <span className="bg-emerald-500/30 text-emerald-100 text-[10px] font-black px-2 py-0.5 rounded-full border border-emerald-400/30">
-                          {enrichedCandidates.length}
-                        </span>
-                      </button>
-                    )}
-
-                    <button
-                      onClick={() => handleNavigatePath(isAdminMode ? "/admin/sharekit" : "/recruiter/sharekit")}
-                      className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                        currentView === "sharekit" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
-                      }`}
-                    >
-                      <Share2 className="w-4 h-4 text-indigo-300" /> ShareKit
-                    </button>
-
-                    <button
-                      onClick={() => {
-                        setCurrentView("public-home");
-                        setIsMobileMenuOpen(false);
-                      }}
-                      className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                        currentView === "public-home" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
-                      }`}
-                    >
-                      <Globe className="w-4 h-4 text-sky-400" /> Public Portal & Feeds
-                    </button>
-
-                    {isAdminMode && (
-                      <button
-                        onClick={() => handleNavigatePath("/admin/founder-console")}
-                        className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                          currentView === "founder-console" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
-                        }`}
-                      >
-                        <Shield className="w-4 h-4 text-rose-400" /> Founder Console
-                      </button>
-                    )}
-
-                    <button
-                      onClick={() => handleNavigatePath(isAdminMode ? "/admin/configuration" : "/recruiter/configuration")}
-                      className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                        currentView === "settings" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
-                      }`}
-                    >
-                      <Settings className="w-4 h-4 text-indigo-300" /> Configuration
-                    </button>
-
-                    <button
-                      onClick={() => handleNavigatePath(isAdminMode ? "/admin/feedback" : "/recruiter/feedback")}
-                      className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-2 transition-colors ${
-                        currentView === "feedback" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
-                      }`}
-                    >
-                      <span className="flex items-center gap-3">
-                        <Mail className="w-4 h-4 text-indigo-300" /> {isAdminMode ? "Recruiter Feedback" : "Feedback"}
-                      </span>
-                      {unreadFeedbackCount > 0 && (
-                        <span className="bg-indigo-600 text-white text-[9px] font-black px-1.5 py-0.5 rounded-full">
-                          {unreadFeedbackCount}
-                        </span>
-                      )}
-                    </button>
-                  </nav>
-                </div>
-
-                <div className="border-t border-slate-800 pt-4 mt-6 space-y-3">
-                  <div className="flex items-center justify-between gap-2 px-2">
-                    <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white font-bold flex items-center justify-center text-xs">
-                        {recruiter.name.slice(0, 2).toUpperCase()}
                       </div>
-                      <div>
-                        <p className="text-xs font-bold text-white leading-none">{recruiter.name}</p>
-                        <p className="text-[10px] text-slate-400 mt-0.5">{recruiter.designation}</p>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setIsMobileMenuOpen(false)}
+                        className="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 text-white border border-white/15 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                        title="Close Menu"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
                     </div>
 
-                    {isAdminMode ? (
+                    <nav className="space-y-1">
                       <button
-                        onClick={async () => {
-                          setIsMobileMenuOpen(false);
-                          localStorage.removeItem("recruit_crm_admin_logged_in_v2");
-                          setAdminLoggedIn(false);
-                          try {
-                            const { logout } = await import("./lib/firebase");
-                            await logout();
-                          } catch (e) {}
-                          handleNavigatePath("/admin");
-                        }}
-                        className="px-3 py-2 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 font-bold text-xs rounded-xl transition-all flex items-center gap-1.5"
+                        onClick={() => handleNavigatePath(isAdminMode ? "/admin/dashboard" : "/recruiter/dashboard")}
+                        className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors cursor-pointer ${
+                          currentView === "dashboard" ? "bg-[#097BFC] text-white shadow-sm" : "hover:bg-white/10 text-white/90 hover:text-white"
+                        }`}
                       >
-                        <LogOut className="w-3.5 h-3.5" /> Sign Out
+                        <LayoutDashboard className={`w-4 h-4 shrink-0 ${currentView === "dashboard" ? "text-white" : "text-[#097BFC]"}`} /> Dashboard
                       </button>
-                    ) : (
+
                       <button
-                        onClick={async () => {
-                          setIsMobileMenuOpen(false);
-                          localStorage.removeItem("recruit_crm_logged_in_recruiter_id_v2");
-                          setLoggedInRecruiterId(null);
-                          try {
-                            const { logout } = await import("./lib/firebase");
-                            await logout();
-                          } catch (e) {}
-                          handleNavigatePath("/recruiter");
-                        }}
-                        className="px-3 py-2 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 font-bold text-xs rounded-xl transition-all flex items-center gap-1.5"
+                        onClick={() => handleNavigatePath(isAdminMode ? "/admin/openings" : "/recruiter/openings")}
+                        className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors cursor-pointer ${
+                          currentView === "jobs" || currentView === "ats-workspace" ? "bg-[#097BFC] text-white shadow-sm" : "hover:bg-white/10 text-white/90 hover:text-white"
+                        }`}
                       >
-                        <LogOut className="w-3.5 h-3.5" /> Sign Out
+                        <Briefcase className={`w-4 h-4 shrink-0 ${currentView === "jobs" || currentView === "ats-workspace" ? "text-white" : "text-[#097BFC]"}`} /> Openings &amp; ATS
                       </button>
-                    )}
+
+                      {!isAdminMode && (
+                        <button
+                          onClick={() => handleNavigatePath("/recruiter/talentpool")}
+                          className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                            currentView === "talentpool" ? "bg-[#097BFC] text-white shadow-sm" : "hover:bg-white/10 text-white/90 hover:text-white"
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <Users className={`w-4 h-4 shrink-0 ${currentView === "talentpool" ? "text-white" : "text-[#097BFC]"}`} />
+                            <span className="truncate">Talent Pool</span>
+                          </div>
+                          <span className={`text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 ${
+                            currentView === "talentpool" ? "bg-white/20 text-white" : "bg-[#097BFC]/25 text-white border border-[#097BFC]/40"
+                          }`}>
+                            {visibleCandidates.length}
+                          </span>
+                        </button>
+                      )}
+
+                      {(isAdminMode || globalPoolEnabled || teamRecruiters.find(tr => tr.id === loggedInRecruiterId)?.accessScope === "global") && (
+                        <button
+                          onClick={() => handleNavigatePath(isAdminMode ? "/admin/centralpool" : "/recruiter/centralpool")}
+                          className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                            currentView === "central-pool" ? "bg-[#097BFC] text-white shadow-sm" : "hover:bg-white/10 text-white/90 hover:text-white"
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <Globe className={`w-4 h-4 shrink-0 ${currentView === "central-pool" ? "text-white" : "text-[#097BFC]"}`} />
+                            <span className="truncate">Central Pool</span>
+                          </div>
+                          <span className={`text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 ${
+                            currentView === "central-pool" ? "bg-white/20 text-white" : "bg-[#097BFC]/25 text-white border border-[#097BFC]/40"
+                          }`}>
+                            {enrichedCandidates.length}
+                          </span>
+                        </button>
+                      )}
+
+                      <button
+                        onClick={() => handleNavigatePath(isAdminMode ? "/admin/sharekit" : "/recruiter/sharekit")}
+                        className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors cursor-pointer ${
+                          currentView === "sharekit" ? "bg-[#097BFC] text-white shadow-sm" : "hover:bg-white/10 text-white/90 hover:text-white"
+                        }`}
+                      >
+                        <Share2 className={`w-4 h-4 shrink-0 ${currentView === "sharekit" ? "text-white" : "text-[#097BFC]"}`} /> ShareKit
+                      </button>
+
+                      <button
+                        onClick={() => {
+                          setCurrentView("public-home");
+                          setIsMobileMenuOpen(false);
+                        }}
+                        className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors cursor-pointer ${
+                          currentView === "public-home" ? "bg-[#097BFC] text-white shadow-sm" : "hover:bg-white/10 text-white/90 hover:text-white"
+                        }`}
+                      >
+                        <Globe className={`w-4 h-4 shrink-0 ${currentView === "public-home" ? "text-white" : "text-[#097BFC]"}`} /> Public Portal &amp; Feeds
+                      </button>
+
+                      {isAdminMode && (
+                        <button
+                          onClick={() => handleNavigatePath("/admin/founder-console")}
+                          className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors cursor-pointer ${
+                            currentView === "founder-console" ? "bg-[#097BFC] text-white shadow-sm" : "hover:bg-white/10 text-white/90 hover:text-white"
+                          }`}
+                        >
+                          <Shield className={`w-4 h-4 shrink-0 ${currentView === "founder-console" ? "text-white" : "text-[#097BFC]"}`} /> Founder Console
+                        </button>
+                      )}
+
+                      <button
+                        onClick={() => handleNavigatePath(isAdminMode ? "/admin/configuration" : "/recruiter/configuration")}
+                        className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors cursor-pointer ${
+                          currentView === "settings" ? "bg-[#097BFC] text-white shadow-sm" : "hover:bg-white/10 text-white/90 hover:text-white"
+                        }`}
+                      >
+                        <Settings className={`w-4 h-4 shrink-0 ${currentView === "settings" ? "text-white" : "text-[#097BFC]"}`} /> Configuration
+                      </button>
+
+                      <button
+                        onClick={() => handleNavigatePath(isAdminMode ? "/admin/feedback" : "/recruiter/feedback")}
+                        className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          currentView === "feedback" ? "bg-[#097BFC] text-white shadow-sm" : "hover:bg-white/10 text-white/90 hover:text-white"
+                        }`}
+                      >
+                        <span className="flex items-center gap-3 min-w-0">
+                          <Mail className={`w-4 h-4 shrink-0 ${currentView === "feedback" ? "text-white" : "text-[#097BFC]"}`} />
+                          <span className="truncate">{isAdminMode ? "Recruiter Feedback" : "Feedback"}</span>
+                        </span>
+                        {unreadFeedbackCount > 0 && (
+                          <span className="bg-red-600 text-white text-[9px] font-black px-1.5 py-0.5 rounded-full shrink-0">
+                            {unreadFeedbackCount}
+                          </span>
+                        )}
+                      </button>
+                    </nav>
+                  </div>
+
+                  <div className="border-t border-white/10 pt-4 mt-6 space-y-3">
+                    <div className="flex items-center justify-between gap-2 px-1">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-8 h-8 rounded-xl bg-[#097BFC] text-white font-bold flex items-center justify-center text-xs shrink-0">
+                          {recruiter.name.slice(0, 2).toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-white leading-none truncate">{recruiter.name}</p>
+                          <p className="text-[10px] text-white/60 mt-0.5 truncate">{recruiter.designation}</p>
+                        </div>
+                      </div>
+
+                      {isAdminMode ? (
+                        <button
+                          onClick={async () => {
+                            setIsMobileMenuOpen(false);
+                            localStorage.removeItem("recruit_crm_admin_logged_in_v2");
+                            setAdminLoggedIn(false);
+                            try {
+                              const { logout } = await import("./lib/firebase");
+                              await logout();
+                            } catch (e) {}
+                            handleNavigatePath("/admin");
+                          }}
+                          className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white border border-white/15 font-bold text-[11px] rounded-xl transition-all flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
+                        >
+                          <LogOut className="w-3.5 h-3.5" /> Sign Out
+                        </button>
+                      ) : (
+                        <button
+                          onClick={async () => {
+                            setIsMobileMenuOpen(false);
+                            localStorage.removeItem("recruit_crm_logged_in_recruiter_id_v2");
+                            setLoggedInRecruiterId(null);
+                            try {
+                              const { logout } = await import("./lib/firebase");
+                              await logout();
+                            } catch (e) {}
+                            handleNavigatePath("/recruiter");
+                          }}
+                          className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white border border-white/15 font-bold text-[11px] rounded-xl transition-all flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
+                        >
+                          <LogOut className="w-3.5 h-3.5" /> Sign Out
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
+
+                {/* Click-Outside Translucent Backdrop */}
+                <div
+                  className="flex-1 bg-slate-900/15 backdrop-blur-[1px]"
+                  onClick={() => setIsMobileMenuOpen(false)}
+                />
               </div>
             )}
 
-            {/* DESKTOP SIDEBAR (Hidden on mobile) */}
-            <aside className="hidden md:flex md:w-64 bg-gradient-to-b from-[#131921] via-[#111827] to-[#0a0e14] text-white border-r border-white/10 shadow-2xl flex-col justify-between py-6 px-4 md:sticky md:top-0 md:h-screen shrink-0 border-r border-slate-800 shadow-xl z-20">
+            {/* DESKTOP SIDEBAR (Hidden on mobile & tablet) */}
+            <aside className="hidden lg:flex lg:w-60 xl:w-64 bg-black text-white border-r border-white/10 shadow-2xl flex-col justify-between lg:sticky lg:top-0 lg:h-screen shrink-0 z-20 overflow-y-auto">
               <div>
-                {/* Brand Logo Header */}
-                <div className="flex items-center gap-3 px-3 mb-8">
-                  {(isAdminMode ? companyLogo : recruiter.companyLogo) ? (
-                    <div className="w-9 h-9 rounded-xl bg-white flex items-center justify-center p-0.5 shadow-md overflow-hidden shrink-0">
-                      <img src={isAdminMode ? companyLogo : recruiter.companyLogo} alt="Corporate Logo" className="w-full h-full object-contain" referrerPolicy="no-referrer" />
+                {/* Unified Glossy Light-Black SPRED ONE Brand Logo Header */}
+                <div className="border-b border-white/10 px-4 py-4 mb-4 flex items-center gap-3">
+                  {adminCompanyLogo ? (
+                    <div className="w-9 h-9 rounded-xl flex items-center justify-center overflow-hidden shrink-0">
+                      <img src={adminCompanyLogo} alt="SPRED ONE Logo" className="w-full h-full object-contain" referrerPolicy="no-referrer" />
                     </div>
                   ) : (
-                    <div className="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center shadow-md">
+                    <div className="w-9 h-9 rounded-xl bg-[#097BFC] flex items-center justify-center shadow-xs shrink-0">
                       <Briefcase className="w-5 h-5 text-white" />
                     </div>
                   )}
-                  <div>
-                    <span className="text-sm font-black tracking-tight text-white block leading-none uppercase">
-                      {isAdminMode ? companyName : recruiter.company}
+                  <div className="min-w-0">
+                    <span className="text-sm font-semibold tracking-tight text-white block leading-snug truncate">
+                      {adminCompanyName && !/^spred\s*one$/i.test(adminCompanyName.trim()) ? adminCompanyName : "Spred one"}
                     </span>
-                    <span className="text-[10px] font-bold text-indigo-400 block tracking-wider uppercase">
+                    <span className="text-[10px] font-bold text-[#38BDF8] block tracking-wider uppercase">
                       Recruit CRM
                     </span>
                   </div>
                 </div>
 
                 {/* Rails links */}
-                <nav className="space-y-1">
+                <nav className="space-y-1 px-3">
                   <button
                     onClick={() => {
                       handleNavigatePath(isAdminMode ? "/admin/dashboard" : "/recruiter/dashboard");
                     }}
-                    className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                      currentView === "dashboard" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
+                    className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors cursor-pointer ${
+                      currentView === "dashboard" ? "bg-[#097BFC] text-white shadow-sm" : "hover:bg-white/10 text-white/90 hover:text-white"
                     }`}
                   >
-                    <LayoutDashboard className="w-4 h-4" /> Dashboard
+                    <LayoutDashboard className={`w-4 h-4 shrink-0 ${currentView === "dashboard" ? "text-white" : "text-[#097BFC]"}`} /> Dashboard
                   </button>
 
                   <button
                     onClick={() => {
                       handleNavigatePath(isAdminMode ? "/admin/openings" : "/recruiter/openings");
                     }}
-                    className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                      currentView === "jobs" || currentView === "ats-workspace" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
+                    className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors cursor-pointer ${
+                      currentView === "jobs" || currentView === "ats-workspace" ? "bg-[#097BFC] text-white shadow-sm" : "hover:bg-white/10 text-white/90 hover:text-white"
                     }`}
                   >
-                    <Briefcase className="w-4 h-4" /> Openings & ATS
+                    <Briefcase className={`w-4 h-4 shrink-0 ${currentView === "jobs" || currentView === "ats-workspace" ? "text-white" : "text-[#097BFC]"}`} /> Openings & ATS
                   </button>
 
                   {/* Talent Pool button (Hidden for Admin, as Admin only uses Central Pool) */}
@@ -2124,14 +2405,17 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                       onClick={() => {
                         handleNavigatePath("/recruiter/talentpool");
                       }}
-                      className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-3 transition-colors ${
-                        currentView === "talentpool" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
+                      className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                        currentView === "talentpool" ? "bg-[#097BFC] text-white shadow-sm" : "hover:bg-white/10 text-white/90 hover:text-white"
                       }`}
                     >
-                      <div className="flex items-center gap-3">
-                        <Users className="w-4 h-4" /> Talent Pool
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Users className={`w-4 h-4 shrink-0 ${currentView === "talentpool" ? "text-white" : "text-[#097BFC]"}`} />
+                        <span className="truncate">Talent Pool</span>
                       </div>
-                      <span className="bg-indigo-500/30 text-indigo-100 text-[10px] font-black px-2 py-0.5 rounded-full border border-indigo-400/30">
+                      <span className={`text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 ${
+                        currentView === "talentpool" ? "bg-white/20 text-white" : "bg-[#097BFC]/25 text-white border border-[#097BFC]/40"
+                      }`}>
                         {visibleCandidates.length}
                       </span>
                     </button>
@@ -2143,14 +2427,17 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                       onClick={() => {
                         handleNavigatePath(isAdminMode ? "/admin/centralpool" : "/recruiter/centralpool");
                       }}
-                      className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-3 transition-colors ${
-                        currentView === "central-pool" ? "bg-emerald-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
+                      className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                        currentView === "central-pool" ? "bg-[#097BFC] text-white shadow-sm" : "hover:bg-white/10 text-white/90 hover:text-white"
                       }`}
                     >
-                      <div className="flex items-center gap-3">
-                        <Globe className="w-4 h-4" /> Central Pool
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Globe className={`w-4 h-4 shrink-0 ${currentView === "central-pool" ? "text-white" : "text-[#097BFC]"}`} />
+                        <span className="truncate">Central Pool</span>
                       </div>
-                      <span className="bg-emerald-500/30 text-emerald-100 text-[10px] font-black px-2 py-0.5 rounded-full border border-emerald-400/30">
+                      <span className={`text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 ${
+                        currentView === "central-pool" ? "bg-white/20 text-white" : "bg-[#097BFC]/25 text-white border border-[#097BFC]/40"
+                      }`}>
                         {enrichedCandidates.length}
                       </span>
                     </button>
@@ -2160,11 +2447,11 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                     onClick={() => {
                       handleNavigatePath(isAdminMode ? "/admin/sharekit" : "/recruiter/sharekit");
                     }}
-                    className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                      currentView === "sharekit" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
+                    className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors cursor-pointer ${
+                      currentView === "sharekit" ? "bg-[#097BFC] text-white shadow-sm" : "hover:bg-white/10 text-white/90 hover:text-white"
                     }`}
                   >
-                    <Share2 className="w-4 h-4" /> ShareKit
+                    <Share2 className={`w-4 h-4 shrink-0 ${currentView === "sharekit" ? "text-white" : "text-[#097BFC]"}`} /> ShareKit
                   </button>
 
                   {isAdminMode && (
@@ -2172,11 +2459,11 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                       onClick={() => {
                         handleNavigatePath("/admin/founder-console");
                       }}
-                      className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                        currentView === "founder-console" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
+                      className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors cursor-pointer ${
+                        currentView === "founder-console" ? "bg-[#097BFC] text-white shadow-sm" : "hover:bg-white/10 text-white/90 hover:text-white"
                       }`}
                     >
-                      <Shield className="w-4 h-4" /> Founder Console
+                      <Shield className={`w-4 h-4 shrink-0 ${currentView === "founder-console" ? "text-white" : "text-[#097BFC]"}`} /> Founder Console
                     </button>
                   )}
 
@@ -2184,26 +2471,27 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                     onClick={() => {
                       handleNavigatePath(isAdminMode ? "/admin/configuration" : "/recruiter/configuration");
                     }}
-                    className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors ${
-                      currentView === "settings" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
+                    className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-3 transition-colors cursor-pointer ${
+                      currentView === "settings" ? "bg-[#097BFC] text-white shadow-sm" : "hover:bg-white/10 text-white/90 hover:text-white"
                     }`}
                   >
-                    <Settings className="w-4 h-4" /> Configuration
+                    <Settings className={`w-4 h-4 shrink-0 ${currentView === "settings" ? "text-white" : "text-[#097BFC]"}`} /> Configuration
                   </button>
 
                   <button
                     onClick={() => {
                       handleNavigatePath(isAdminMode ? "/admin/feedback" : "/recruiter/feedback");
                     }}
-                    className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-2 transition-colors ${
-                      currentView === "feedback" ? "bg-indigo-600 text-white shadow" : "hover:bg-white/10 text-slate-200 hover:text-white"
+                    className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                      currentView === "feedback" ? "bg-[#097BFC] text-white shadow-sm" : "hover:bg-white/10 text-white/90 hover:text-white"
                     }`}
                   >
-                    <span className="flex items-center gap-3">
-                      <Mail className="w-4 h-4" /> {isAdminMode ? "Recruiter Feedback" : "Feedback"}
+                    <span className="flex items-center gap-3 min-w-0">
+                      <Mail className={`w-4 h-4 shrink-0 ${currentView === "feedback" ? "text-white" : "text-[#097BFC]"}`} />
+                      <span className="truncate">{isAdminMode ? "Recruiter Feedback" : "Feedback"}</span>
                     </span>
                     {isAdminMode && recruiterFeedbacks.filter(f => f.status === "open").length > 0 && (
-                      <span className="bg-amber-500 text-white text-[9px] font-black px-1.5 py-0.5 rounded-full">
+                      <span className="bg-red-600 text-white text-[9px] font-black px-1.5 py-0.5 rounded-full shrink-0">
                         {recruiterFeedbacks.filter(f => f.status === "open").length}
                       </span>
                     )}
@@ -2212,15 +2500,15 @@ ${adminCompanyName || "Your Company Admin"} Network`);
               </div>
 
               {/* Recruiter Footnotes profile info */}
-              <div className="border-t border-slate-800 pt-4 mt-6">
-                <div className="flex items-center justify-between gap-2 px-3 mb-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-slate-800 text-white font-bold flex items-center justify-center text-xs">
+              <div className="border-t border-white/10 px-3 pt-4 pb-5 mt-6">
+                <div className="flex items-center justify-between gap-2 px-1 mb-3.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-[#097BFC] text-white font-bold flex items-center justify-center text-xs shrink-0">
                       {recruiter.name.slice(0, 2).toUpperCase()}
                     </div>
-                    <div>
-                      <p className="text-xs font-bold text-white leading-none">{recruiter.name}</p>
-                      <p className="text-[10px] text-slate-500">{recruiter.designation}</p>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-white leading-none truncate">{recruiter.name}</p>
+                      <p className="text-[10px] text-white/60 mt-0.5 truncate">{recruiter.designation}</p>
                     </div>
                   </div>
 
@@ -2235,10 +2523,10 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                         } catch (e) {}
                         handleNavigatePath("/admin");
                       }}
-                      className="p-1.5 text-slate-400 hover:text-rose-500 hover:bg-slate-800/80 rounded-xl transition-all"
+                      className="p-2 bg-white/10 hover:bg-white/20 text-white border border-white/15 rounded-xl transition-all shrink-0 cursor-pointer shadow-xs"
                       title="Sign Out of Admin Workspace"
                     >
-                      <LogOut className="w-4 h-4" />
+                      <LogOut className="w-3.5 h-3.5" />
                     </button>
                   ) : (
                     <button
@@ -2251,18 +2539,18 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                         } catch (e) {}
                         handleNavigatePath("/recruiter");
                       }}
-                      className="p-1.5 text-slate-400 hover:text-rose-500 hover:bg-slate-800/80 rounded-xl transition-all"
+                      className="p-2 bg-white/10 hover:bg-white/20 text-white border border-white/15 rounded-xl transition-all shrink-0 cursor-pointer shadow-xs"
                       title="Sign Out of Recruiter Workspace"
                     >
-                      <LogOut className="w-4 h-4" />
+                      <LogOut className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
 
-                <div className="px-3 py-2 bg-slate-800/50 rounded-xl text-center border border-slate-800">
+                <div className="px-3 py-2 bg-white/10 rounded-xl text-center border border-white/15 shadow-2xs">
                   {isAdminMode ? (
-                    <span className="text-[10px] font-extrabold tracking-[0.14em] text-sky-300 uppercase flex items-center justify-center gap-1.5">
-                      <span className="w-1.5 h-1.5 rounded-none bg-sky-400"></span> Founder Console
+                    <span className="text-[10px] font-extrabold tracking-[0.14em] text-white uppercase flex items-center justify-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#38BDF8]"></span> Founder Console
                     </span>
                   ) : (
                     <span className="text-[10px] font-extrabold tracking-wider text-emerald-400 uppercase flex items-center justify-center gap-1.5">
@@ -2303,17 +2591,47 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                   </div>
 
                   <form
-                    onSubmit={(e) => {
+                    onSubmit={async (e) => {
                       e.preventDefault();
                       setAdminError("");
                       const targetMail = (e.currentTarget.elements.namedItem("adminEmail") as HTMLInputElement).value.trim().toLowerCase();
                       const targetPassword = (e.currentTarget.elements.namedItem("adminPassword") as HTMLInputElement).value.trim();
-                      
-                      if (targetMail === "admin@spredone.in" && targetPassword === "siddik786boat") {
-                        localStorage.setItem("recruit_crm_admin_logged_in_v2", "true");
-                        setAdminLoggedIn(true);
-                      } else {
-                        setAdminError("Invalid admin credentials. Access Denied.");
+
+                      if (!AUTHORIZED_ADMIN_EMAILS.includes(targetMail)) {
+                        setAdminError("Access Denied. This email is not an authorized Founder/Admin account.");
+                        return;
+                      }
+
+                      try {
+                        const { loginWithEmail, logout } = await import("./lib/firebase");
+                        const user = await loginWithEmail(targetMail, targetPassword);
+                        if (user && user.email && AUTHORIZED_ADMIN_EMAILS.includes(user.email.toLowerCase())) {
+                          localStorage.setItem("recruit_crm_admin_logged_in_v2", "true");
+                          setAdminLoggedIn(true);
+                          logAppEvent({
+                            level: "info",
+                            category: "auth",
+                            actorName: "Founder Admin",
+                            actorRole: "founder",
+                            action: "Founder Sign In",
+                            details: `Authorized founder (${user.email}) authenticated via Firebase`,
+                            source: "App.tsx:adminLogin",
+                          });
+                        } else {
+                          await logout();
+                          setAdminError("Access Denied. Unauthorized account.");
+                        }
+                      } catch (err: any) {
+                        logAppEvent({
+                          level: "warn",
+                          category: "auth",
+                          actorName: targetMail || "Unknown",
+                          actorRole: "system",
+                          action: "Failed Admin Login",
+                          details: `Failed Firebase authentication attempt for ${targetMail}`,
+                          source: "App.tsx:adminLogin",
+                        });
+                        setAdminError("Invalid credentials. Please use your Firebase password or Continue with Google.");
                       }
                     }}
                     className="space-y-3"
@@ -2392,551 +2710,579 @@ ${adminCompanyName || "Your Company Admin"} Network`);
             </main>
           ) : (
             // ================= RECRUITER PORTAL WELCOME / REGISTRY GATE =================
-            <main className="flex-1 min-h-screen p-6 md:p-12 max-w-4xl mx-auto w-full flex flex-col justify-center space-y-8">
-              <div className="text-center space-y-2 flex flex-col items-center">
-                {adminCompanyLogo ? (
-                  <div className="w-20 h-20 rounded-2xl flex items-center justify-center shadow-md overflow-hidden mb-4">
-                    <img src={adminCompanyLogo} alt="Corporate Logo" className="w-full h-full object-contain" referrerPolicy="no-referrer" />
-                  </div>
-                ) : (
-                  <div className="w-16 h-16 rounded-2xl bg-indigo-600 flex items-center justify-center shadow-lg mb-4">
-                    <Briefcase className="w-8 h-8 text-white" />
-                  </div>
-                )}
-                <h1 className="text-3xl font-extrabold text-slate-900 tracking-tight uppercase">{adminCompanyName}</h1>
-                <p className="text-sm font-bold text-indigo-600 uppercase tracking-widest">{adminCompanyName} Recruiter Portal</p>
-                <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-                  Connect your talent pipeline directly to our centralized pools and AI screening systems.
-                </p>
-              </div>
+            <main className="flex-1 min-h-screen bg-slate-50/70 p-5 md:p-10 w-full flex flex-col items-center justify-center">
+              <div className="w-full max-w-md flex flex-col items-center">
+                {/* Brand Header with SPRED ONE Logo */}
+                <div className="text-center flex flex-col items-center mb-6">
+                  {adminCompanyLogo ? (
+                    <div className="w-16 h-16 rounded-2xl flex items-center justify-center shadow-sm overflow-hidden mb-3.5">
+                      <img src={adminCompanyLogo} alt="Corporate Logo" className="w-full h-full object-contain" referrerPolicy="no-referrer" />
+                    </div>
+                  ) : (
+                    <div className="w-14 h-14 rounded-2xl bg-[#097BFC] flex items-center justify-center shadow-md mb-3.5">
+                      <Briefcase className="w-7 h-7 text-white" />
+                    </div>
+                  )}
+                  <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight uppercase">{adminCompanyName}</h1>
+                  <p className="text-[11px] font-bold text-[#097BFC] uppercase tracking-widest mt-0.5">{adminCompanyName} Recruiter Portal</p>
+                </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-stretch">
-                {/* Sign In panel */}
-                <div className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-sm flex flex-col justify-between space-y-6">
-                  <div className="space-y-4">
-                    {googleRegistrationPendingUser ? (
-                      <div className="bg-indigo-50 p-4 rounded-2xl border border-indigo-100 mb-4 animate-in fade-in zoom-in duration-300">
-                        <h3 className="text-sm font-extrabold text-indigo-900 mb-1 flex items-center gap-2">
-                          <CheckCircle2 className="w-4 h-4 text-emerald-500" /> Welcome to Recruiter Portal
+                {/* Minimal Pill Card */}
+                <div className="w-full bg-white rounded-2xl p-6 md:p-8 border border-slate-200/90 shadow-sm">
+                  {!googleRegistrationPendingUser && (
+                    <div className="relative grid grid-cols-2 bg-slate-100 p-1 rounded-xl mb-6">
+                      <div
+                        aria-hidden="true"
+                        className={`absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] bg-white rounded-lg shadow-xs transition-transform duration-300 ease-out ${
+                          recruiterAuthTab === "register" ? "translate-x-full" : "translate-x-0"
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setRecruiterAuthTab("signin")}
+                        className={`relative z-10 py-2 text-xs font-semibold rounded-lg transition-colors duration-200 cursor-pointer ${
+                          recruiterAuthTab === "signin"
+                            ? "text-slate-900"
+                            : "text-slate-500 hover:text-slate-800"
+                        }`}
+                      >
+                        Sign In
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRecruiterAuthTab("register")}
+                        className={`relative z-10 py-2 text-xs font-semibold rounded-lg transition-colors duration-200 cursor-pointer ${
+                          recruiterAuthTab === "register"
+                            ? "text-slate-900"
+                            : "text-slate-500 hover:text-slate-800"
+                        }`}
+                      >
+                        Request Access
+                      </button>
+                    </div>
+                  )}
+
+                  {googleRegistrationPendingUser ? (
+                    <div className="space-y-4 animate-in fade-in zoom-in duration-300">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900 mb-1 flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-[#097BFC]" /> Complete Access Request
                         </h3>
-                        <p className="text-xs text-indigo-700/80 mb-4">
+                        <p className="text-xs text-slate-500">
                           Welcome, {googleRegistrationPendingUser.name}. Please provide your company name, designation, and contact number to submit your access request.
                         </p>
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            const form = e.currentTarget;
-                            const phone = (form.elements.namedItem("regPhone") as HTMLInputElement).value.trim();
-                            const designation = (form.elements.namedItem("regRole") as HTMLInputElement).value.trim();
-                            const company = (form.elements.namedItem("regCompany") as HTMLInputElement).value.trim();
-                            const accountType = ((form.elements.namedItem("regAccountType") as HTMLSelectElement)?.value || "company") as "company" | "consultancy";
-                            
-                            const newRequest = {
-                              id: `req-${Date.now()}`,
-                              name: googleRegistrationPendingUser.name,
-                              email: googleRegistrationPendingUser.email,
-                              company,
-                              accountType,
-                              designation,
-                              phone,
-                              date: new Date().toISOString().split("T")[0]
-                            };
-                            syncPendingRegistrations([...pendingRegistrations, newRequest]);
-                            import('./lib/firebase').then(({ saveAccessRequest }) => saveAccessRequest(newRequest));
-                            setGoogleRegistrationPendingUser(null);
-                            setLoginSuccess("Access request submitted successfully! We will contact you shortly to complete the onboarding process.");
-                          }}
-                          className="space-y-3"
-                        >
-                          <div>
-                            <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Account Type</label>
-                            <select
-                              name="regAccountType"
-                              defaultValue="company"
-                              required
-                              className="w-full bg-white border border-indigo-100 rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-600"
-                            >
-                              <option value="company">Company</option>
-                              <option value="consultancy">Consultancy</option>
-                            </select>
-                          </div>
-                          <div>
-                            <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Company / Consultancy Name</label>
-                            <input
-                              name="regCompany"
-                              type="text"
-                              placeholder="e.g. Your Company"
-                              required
-                              autoCapitalize="words" className="w-full bg-white border border-indigo-100 rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-600 capitalize"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Phone Number</label>
-                            <input autoCapitalize="words"
-                              name="regPhone"
-                              type="tel"
-                              placeholder="+1 (555) 000-0000"
-                              required
-                              className="w-full bg-white border border-indigo-100 rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-600 capitalize"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Designation</label>
-                            <input
-                              name="regRole"
-                              type="text"
-                              placeholder="e.g. Talent Sourcer"
-                              required
-                              autoCapitalize="words" className="w-full bg-white border border-indigo-100 rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-600 capitalize"
-                            />
-                          </div>
-                          <div className="flex gap-2 pt-2">
-                            <button
-                              type="button"
-                              onClick={() => setGoogleRegistrationPendingUser(null)}
-                              className="flex-1 bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 font-bold text-xs rounded-xl py-2 transition-colors focus:outline-none"
-                            >
-                              Cancel
-                            </button>
-                            <button
-                              type="submit"
-                              className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl py-2 transition-colors focus:outline-none"
-                            >
-                              Submit Request
-                            </button>
-                          </div>
-                        </form>
                       </div>
-                    ) : (
-                      <>
-                    <div>
-                      <h3 className="font-extrabold text-slate-900 text-sm flex items-center gap-1.5">
-                        <Unlock className="w-4.5 h-4.5 text-indigo-600" /> Sign In with Registered Email
-                      </h3>
-                      <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider mt-0.5">
-                        Enter your authorized corporate email ID to access your workspace CRM
-                      </p>
-                    </div>
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const form = e.currentTarget;
+                          const phone = (form.elements.namedItem("regPhone") as HTMLInputElement).value.trim();
+                          const designation = (form.elements.namedItem("regRole") as HTMLInputElement).value.trim();
+                          const company = (form.elements.namedItem("regCompany") as HTMLInputElement).value.trim();
+                          const accountType = ((form.elements.namedItem("regAccountType") as HTMLSelectElement)?.value || "company") as "company" | "consultancy";
 
-                    <form
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        setLoginError("");
-                        setLoginSuccess("");
-                        const targetMail = (e.currentTarget.elements.namedItem("loginEmail") as HTMLInputElement).value.trim().toLowerCase();
-                        const targetPassword = (e.currentTarget.elements.namedItem("loginPassword") as HTMLInputElement).value.trim();
-
-                        const found = teamRecruiters.find(r => r.email.trim().toLowerCase() === targetMail);
-
-                        try {
-                          const { loginWithEmail } = await import("./lib/firebase");
-                          const user = await loginWithEmail(targetMail, targetPassword);
-                          if (user && user.email) {
-                            if (found) {
-                              if (found.status === "active") {
-                                localStorage.setItem("recruit_crm_logged_in_recruiter_id_v2", found.id);
-                                setLoggedInRecruiterId(found.id);
-                              } else {
-                                setLoginError(`Access Denied: Your recruiter account status is currently "${found.status}". Please contact the admin.`);
-                              }
-                            } else {
-                                const isPending = pendingRegistrations.find(r => r.email.trim().toLowerCase() === user.email?.toLowerCase());
-                                if (isPending) {
-                                  setLoginError("Access Denied: Your account request is still pending approval. Please wait for the administrator to activate your account.");
-                                } else {
-                                  setLoginError("Your account is registered but you don't have access. Please request access from the admin.");
-                                }
-                            }
-                          }
-                        } catch (err: any) {
-                          // Allow local dummy/team recruiters to log in with their SPECIFIC password only
-                          if (found) {
-                            if (found.password && targetPassword === found.password) {
-                              if (found.status === "active") {
-                                localStorage.setItem("recruit_crm_logged_in_recruiter_id_v2", found.id);
-                                setLoggedInRecruiterId(found.id);
-                                return;
-                              } else {
-                                setLoginError(`Access Denied: Your recruiter account status is currently "${found.status}". Please contact the admin.`);
-                                return;
-                              }
-                            } else {
-                              setLoginError("Incorrect Password. Please try again.");
-                              return;
-                            }
-                          }
-
-                          const errorCode = err?.code || "";
-                          if (errorCode === "auth/invalid-credential" || errorCode === "auth/wrong-password") {
-                             if (pendingRegistrations.find(r => r.email.trim().toLowerCase() === targetMail)) {
-                                setLoginError("Incorrect Password. Please try again.");
-                             } else {
-                                setLoginError("You are not registered. Email not found. Please correct. Please create a new account.");
-                             }
-                          } else if (errorCode === "auth/user-not-found" || !pendingRegistrations.find(r => r.email.trim().toLowerCase() === targetMail)) {
-                             setLoginError("You are not registered. Email not found. Please correct. Please create a new account.");
-                          } else {
-                             setLoginError("Login failed: " + (err?.message || "Invalid credentials"));
-                          }
-                        }
-                      }}
-                      className="space-y-3"
-                    >
-                      {loginError && (
-                        <div className="bg-red-50 border border-red-100 text-red-600 text-[11px] px-3 py-2.5 rounded-xl text-center font-medium leading-relaxed">
-                          {loginError}
-                        </div>
-                      )}
-                      {loginSuccess && (
-                        <div className="bg-green-50 border border-green-100 text-green-600 text-[11px] px-3 py-2.5 rounded-xl text-center font-medium leading-relaxed">
-                          {loginSuccess}
-                        </div>
-                      )}
-                      <div>
-                        <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">Corporate Email</label>
-                        <input
-                          name="loginEmail"
-                          type="email"
-                          placeholder="yourname@company.com"
-                          required
-                          className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-600"
-                        />
-                      </div>
-                      <div>
-                        <div className="flex justify-between items-center mb-1">
-                          <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider">Portal Password</label>
-                          <button type="button" onClick={() => {
-                            const emailInput = document.querySelector('input[name="loginEmail"]') as HTMLInputElement | null;
-                            const email = emailInput ? emailInput.value.trim() : "";
-                            if (!email) {
-                              setLoginError("Please enter your email address first to reset your password.");
-                            } else {
-                              import("./lib/firebase").then(({ resetPassword }) => {
-                                if (resetPassword) {
-                                  resetPassword(email).then(() => { setLoginError(""); setLoginSuccess("Password reset email sent! Please check your inbox."); }).catch(e => setLoginError("Error resetting password: " + e.message));
-                                } else {
-                                  setLoginError("Password reset feature requires Firebase authentication.");
-                                }
-                              }).catch(() => setLoginError("Please contact the administrator to reset your password."));
-                            }
-                          }} className="text-[10px] font-bold text-indigo-600 hover:text-indigo-800 transition-colors">Forgot Password?</button>
-                        </div>
-                        <div className="relative">
-                        <input
-                          name="loginPassword"
-                          type={showRecruiterPassword ? "text" : "password"}
-                          placeholder={showRecruiterPassword ? "Enter password" : "••••••••"}
-                          required
-                          className="w-full border border-slate-200 rounded-xl px-3 py-2 pr-10 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-600"
-                        />
-                        <button type="button" onClick={() => setShowRecruiterPassword(!showRecruiterPassword)} className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600">
-                          {showRecruiterPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
-                      </div>
-                      <button
-                        type="submit"
-                        className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl py-2.5 transition-colors focus:outline-none cursor-pointer"
+                          const newRequest = {
+                            id: `req-${Date.now()}`,
+                            name: googleRegistrationPendingUser.name,
+                            email: googleRegistrationPendingUser.email,
+                            company,
+                            accountType,
+                            designation,
+                            phone,
+                            date: new Date().toISOString().split("T")[0]
+                          };
+                          syncPendingRegistrations([...pendingRegistrations, newRequest]);
+                          import('./lib/firebase').then(({ saveAccessRequest }) => saveAccessRequest(newRequest));
+                          setGoogleRegistrationPendingUser(null);
+                          setLoginSuccess("Access request submitted successfully! We will contact you shortly to complete the onboarding process.");
+                        }}
+                        className="space-y-3"
                       >
-                        Enter Portal Workspace
-                      </button>
-                    </form>
-                    <div className="relative flex items-center py-2">
-                      <div className="flex-grow border-t border-slate-200"></div>
-                      <span className="flex-shrink-0 mx-4 text-slate-400 text-[10px] font-bold uppercase tracking-wider">Or</span>
-                      <div className="flex-grow border-t border-slate-200"></div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">Account Type</label>
+                          <select
+                            name="regAccountType"
+                            defaultValue="company"
+                            required
+                            className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:border-[#097BFC] focus:ring-1 focus:ring-[#097BFC]"
+                          >
+                            <option value="company">Company</option>
+                            <option value="consultancy">Consultancy</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">Company / Consultancy Name</label>
+                          <input
+                            name="regCompany"
+                            type="text"
+                            placeholder="e.g. Your Company"
+                            required
+                            autoCapitalize="words"
+                            className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:border-[#097BFC] focus:ring-1 focus:ring-[#097BFC] capitalize"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">Phone Number</label>
+                          <input
+                            autoCapitalize="words"
+                            name="regPhone"
+                            type="tel"
+                            placeholder="+91 98765 43210"
+                            required
+                            className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:border-[#097BFC] focus:ring-1 focus:ring-[#097BFC] capitalize"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">Designation</label>
+                          <input
+                            name="regRole"
+                            type="text"
+                            placeholder="e.g. Talent Sourcer"
+                            required
+                            autoCapitalize="words"
+                            className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:border-[#097BFC] focus:ring-1 focus:ring-[#097BFC] capitalize"
+                          />
+                        </div>
+                        <div className="flex gap-2 pt-2">
+                          <button
+                            type="button"
+                            onClick={() => setGoogleRegistrationPendingUser(null)}
+                            className="flex-1 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold text-xs rounded-lg py-2.5 transition-colors focus:outline-none cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            className="flex-1 bg-[#097BFC] hover:bg-[#0258EC] text-white font-semibold text-xs rounded-lg py-2.5 transition-colors focus:outline-none cursor-pointer"
+                          >
+                            Submit Request
+                          </button>
+                        </div>
+                      </form>
                     </div>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          const { loginWithGoogle } = await import("./lib/firebase");
-                          const user = await loginWithGoogle();
-                          if (user && user.email) {
-                            const found = teamRecruiters.find(r => r.email.trim().toLowerCase() === user.email?.toLowerCase());
-                            if (found) {
+                  ) : (
+                    <div className="overflow-hidden -mx-0.5">
+                      <div
+                        className={`flex items-start w-[200%] transition-transform duration-300 ease-out ${
+                          recruiterAuthTab === "register" ? "-translate-x-1/2" : "translate-x-0"
+                        }`}
+                      >
+                        {/* Slide 1: Sign In */}
+                        <div
+                          className={`w-1/2 shrink-0 px-0.5 space-y-4 transition-all duration-300 ease-out ${
+                            recruiterAuthTab === "signin"
+                              ? "opacity-100 max-h-[540px]"
+                              : "opacity-0 max-h-0 overflow-hidden pointer-events-none"
+                          }`}
+                        >
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          setLoginError("");
+                          setLoginSuccess("");
+                          const targetMail = (e.currentTarget.elements.namedItem("loginEmail") as HTMLInputElement).value.trim().toLowerCase();
+                          const targetPassword = (e.currentTarget.elements.namedItem("loginPassword") as HTMLInputElement).value.trim();
+
+                          const found = teamRecruiters.find(r => r.email.trim().toLowerCase() === targetMail);
+
+                          try {
+                            const { loginWithEmail } = await import("./lib/firebase");
+                            const user = await loginWithEmail(targetMail, targetPassword);
+                            if (user && user.email) {
+                              if (found) {
                                 if (found.status === "active") {
                                   localStorage.setItem("recruit_crm_logged_in_recruiter_id_v2", found.id);
                                   setLoggedInRecruiterId(found.id);
+                                  logAppEvent({
+                                    level: "info",
+                                    category: "auth",
+                                    actorName: found.name,
+                                    actorRole: "recruiter",
+                                    actorId: String(found.id),
+                                    action: "Recruiter Sign In",
+                                    details: `${found.name} (${targetMail}) signed in via email`,
+                                    source: "App.tsx:recruiterLogin",
+                                  });
                                 } else {
+                                  logAppEvent({
+                                    level: "warn",
+                                    category: "auth",
+                                    actorName: found.name,
+                                    actorRole: "recruiter",
+                                    actorId: String(found.id),
+                                    action: "Blocked Sign In",
+                                    details: `Status "${found.status}" for ${targetMail}`,
+                                    source: "App.tsx:recruiterLogin",
+                                  });
                                   setLoginError(`Access Denied: Your recruiter account status is currently "${found.status}". Please contact the admin.`);
                                 }
+                              } else {
+                                  const isPending = pendingRegistrations.find(r => r.email.trim().toLowerCase() === user.email?.toLowerCase());
+                                  if (isPending) {
+                                    setLoginError("Access Denied: Your account request is still pending approval. Please wait for the administrator to activate your account.");
+                                  } else {
+                                    setLoginError("Your account is registered but you don't have access. Please request access from the admin.");
+                                  }
+                              }
+                            }
+                          } catch (err: any) {
+                            const errorCode = err?.code || "";
+                            logAppEvent({
+                              level: "warn",
+                              category: "auth",
+                              actorName: targetMail || "Unknown",
+                              actorRole: "recruiter",
+                              action: "Failed Recruiter Sign In",
+                              details: `Authentication failed (${errorCode || "invalid"}) for ${targetMail}`,
+                              source: "App.tsx:recruiterLogin",
+                            });
+                            if (errorCode === "auth/invalid-credential" || errorCode === "auth/wrong-password") {
+                               if (found || pendingRegistrations.find(r => r.email.trim().toLowerCase() === targetMail)) {
+                                  setLoginError("Incorrect Password. Please try again or use Forgot Password.");
+                               } else {
+                                  setLoginError("You are not registered. Email not found. Please correct or request access.");
+                               }
+                            } else if (errorCode === "auth/user-not-found" || (!found && !pendingRegistrations.find(r => r.email.trim().toLowerCase() === targetMail))) {
+                               setLoginError("You are not registered. Email not found. Please correct or request access.");
                             } else {
-                                const isPending = pendingRegistrations.find(r => r.email.trim().toLowerCase() === user.email?.toLowerCase());
-                                if (isPending) {
-                                  setLoginError("Access Denied: Your account request is still pending approval. Please wait for the administrator to activate your account.");
-                                } else {
-                                  setGoogleRegistrationPendingUser({
-                                    name: user.displayName || user.email.split("@")[0],
-                                    email: user.email
-                                  });
-                                }
+                               setLoginError("Login failed: " + (err?.message || "Invalid credentials"));
                             }
                           }
-                        } catch (e) {
-                          console.error(e);
-                          setLoginError("Failed to login with Google: " + (e instanceof Error ? e.message : String(e)));
+                        }}
+                        className="space-y-3.5"
+                      >
+                        {loginError && (
+                          <div className="bg-red-50 border border-red-100 text-red-600 text-xs px-3 py-2.5 rounded-lg text-center font-medium leading-relaxed">
+                            {loginError}
+                          </div>
+                        )}
+                        {loginSuccess && (
+                          <div className="bg-emerald-50 border border-emerald-100 text-emerald-700 text-xs px-3 py-2.5 rounded-lg text-center font-medium leading-relaxed">
+                            {loginSuccess}
+                          </div>
+                        )}
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">Work Email</label>
+                          <input
+                            name="loginEmail"
+                            type="email"
+                            placeholder="yourname@company.com"
+                            required
+                            className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#097BFC] focus:ring-1 focus:ring-[#097BFC]"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between items-center mb-1">
+                            <label className="block text-xs font-medium text-slate-700">Password</label>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const emailInput = document.querySelector('input[name="loginEmail"]') as HTMLInputElement | null;
+                                const email = emailInput ? emailInput.value.trim() : "";
+                                if (!email) {
+                                  setLoginError("Please enter your email address first to reset your password.");
+                                } else {
+                                  import("./lib/firebase").then(({ resetPassword }) => {
+                                    if (resetPassword) {
+                                      resetPassword(email).then(() => { setLoginError(""); setLoginSuccess("Password reset email sent! Please check your inbox."); }).catch(e => setLoginError("Error resetting password: " + e.message));
+                                    } else {
+                                      setLoginError("Password reset feature requires Firebase authentication.");
+                                    }
+                                  }).catch(() => setLoginError("Please contact the administrator to reset your password."));
+                                }
+                              }}
+                              className="text-xs font-medium text-[#097BFC] hover:text-[#0258EC] hover:underline transition-colors cursor-pointer"
+                            >
+                              Forgot?
+                            </button>
+                          </div>
+                          <div className="relative">
+                            <input
+                              name="loginPassword"
+                              type={showRecruiterPassword ? "text" : "password"}
+                              placeholder={showRecruiterPassword ? "Enter password" : "••••••••"}
+                              required
+                              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#097BFC] focus:ring-1 focus:ring-[#097BFC]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowRecruiterPassword(!showRecruiterPassword)}
+                              className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                            >
+                              {showRecruiterPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            </button>
+                          </div>
+                        </div>
+                        <button
+                          type="submit"
+                          className="w-full bg-[#097BFC] hover:bg-[#0258EC] text-white font-semibold text-sm rounded-lg py-2.5 transition-colors focus:outline-none cursor-pointer"
+                        >
+                          Sign In
+                        </button>
+                      </form>
+
+                      <div className="relative flex items-center py-1">
+                        <div className="flex-grow border-t border-slate-200"></div>
+                        <span className="flex-shrink-0 mx-3 text-slate-400 text-[11px] font-medium uppercase tracking-wider">or</span>
+                        <div className="flex-grow border-t border-slate-200"></div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const { loginWithGoogle } = await import("./lib/firebase");
+                            const user = await loginWithGoogle();
+                            if (user && user.email) {
+                              const found = teamRecruiters.find(r => r.email.trim().toLowerCase() === user.email?.toLowerCase());
+                              if (found) {
+                                  if (found.status === "active") {
+                                    localStorage.setItem("recruit_crm_logged_in_recruiter_id_v2", found.id);
+                                    setLoggedInRecruiterId(found.id);
+                                  } else {
+                                    setLoginError(`Access Denied: Your recruiter account status is currently "${found.status}". Please contact the admin.`);
+                                  }
+                              } else {
+                                  const isPending = pendingRegistrations.find(r => r.email.trim().toLowerCase() === user.email?.toLowerCase());
+                                  if (isPending) {
+                                    setLoginError("Access Denied: Your account request is still pending approval. Please wait for the administrator to activate your account.");
+                                  } else {
+                                    setGoogleRegistrationPendingUser({
+                                      name: user.displayName || user.email.split("@")[0],
+                                      email: user.email
+                                    });
+                                  }
+                              }
+                            }
+                          } catch (e) {
+                            console.error(e);
+                            setLoginError("Failed to login with Google: " + (e instanceof Error ? e.message : String(e)));
+                          }
+                        }}
+                        className="w-full bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-medium text-sm rounded-lg py-2.5 transition-colors focus:outline-none cursor-pointer flex items-center justify-center gap-2"
+                      >
+                        <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" alt="Google" className="w-4 h-4" />
+                        Continue with Google
+                      </button>
+                        </div>
+
+                        {/* Slide 2: Request Access */}
+                        <div
+                          className={`w-1/2 shrink-0 px-0.5 transition-all duration-300 ease-out ${
+                            recruiterAuthTab === "register"
+                              ? "opacity-100 max-h-[840px]"
+                              : "opacity-0 max-h-0 overflow-hidden pointer-events-none"
+                          }`}
+                        >
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        setRegError("");
+                        setRegSuccess("");
+                        const form = e.currentTarget;
+                        const name = (form.elements.namedItem("regName") as HTMLInputElement).value.trim();
+                        const email = (form.elements.namedItem("regEmail") as HTMLInputElement).value.trim();
+                        const phone = (form.elements.namedItem("regPhone") as HTMLInputElement)?.value.trim() || "";
+                        const company = (form.elements.namedItem("regCompany") as HTMLInputElement)?.value.trim() || "";
+                        const accountType = ((form.elements.namedItem("regAccountType") as HTMLSelectElement)?.value || "company") as "company" | "consultancy";
+                        const designation = (form.elements.namedItem("regRole") as HTMLInputElement).value.trim();
+                        const message = "Requested via manual registration form";
+                        const password = (form.elements.namedItem("regPassword") as HTMLInputElement)?.value.trim();
+
+                        // Duplicate check
+                        if (teamRecruiters.some(tr => tr.email.toLowerCase() === email.toLowerCase()) || pendingRegistrations.some(pr => pr.email.toLowerCase() === email.toLowerCase())) {
+                          setRegError("This email is already registered or has a pending request.");
+                          return;
                         }
-                      }}
-                      className="w-full bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-xs rounded-xl py-2.5 transition-colors focus:outline-none cursor-pointer flex items-center justify-center gap-2"
-                    >
-                      <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" alt="Google" className="w-4 h-4" />
-                      Continue with Google
-                    </button>
-                  </>
-                  )}
-                  </div>
-                </div>
 
-                {/* Registration Request panel */}
-                <div className="bg-indigo-50/50 rounded-3xl p-6 border border-indigo-100 shadow-sm space-y-4 flex flex-col justify-between">
-                  <div>
-                    <h3 className="font-extrabold text-indigo-900 text-sm flex items-center gap-1.5">
-                      <User className="w-4.5 h-4.5 text-indigo-600" /> Request Recruiter Access
-                    </h3>
-                    <p className="text-[10px] text-indigo-900/60 font-bold uppercase tracking-wider mt-0.5">
-                      Don't have an account? Submit a registration message for review and approval
-                    </p>
-                  </div>
+                        if (!password) {
+                          setRegError("Please enter a password.");
+                          return;
+                        }
 
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      setRegError("");
-                      setRegSuccess("");
-                      const form = e.currentTarget;
-                      const name = (form.elements.namedItem("regName") as HTMLInputElement).value.trim();
-                      const email = (form.elements.namedItem("regEmail") as HTMLInputElement).value.trim();
-                      const phone = (form.elements.namedItem("regPhone") as HTMLInputElement)?.value.trim() || "";
-                      const company = (form.elements.namedItem("regCompany") as HTMLInputElement)?.value.trim() || "";
-                      const accountType = ((form.elements.namedItem("regAccountType") as HTMLSelectElement)?.value || "company") as "company" | "consultancy";
-                      const designation = (form.elements.namedItem("regRole") as HTMLInputElement).value.trim();
-                      const message = "Requested via manual registration form";
-                      const password = (form.elements.namedItem("regPassword") as HTMLInputElement)?.value.trim();
+                        try {
+                          const { registerWithEmail } = await import("./lib/firebase");
+                          await registerWithEmail(email, password);
 
-                      // Duplicate check
-                      if (teamRecruiters.some(tr => tr.email.toLowerCase() === email.toLowerCase()) || pendingRegistrations.some(pr => pr.email.toLowerCase() === email.toLowerCase())) {
-                        setRegError("This email is already registered or has a pending request.");
-                        return;
-                      }
-
-                      if (!password) {
-                        setRegError("Please enter a password.");
-                        return;
-                      }
-
-                      try {
-                        const { registerWithEmail } = await import("./lib/firebase");
-                        await registerWithEmail(email, password);
-                        
-                        const newRequest = {
-                          id: `req-${Date.now()}`,
-                          name,
-                          email,
-                          phone,
-                          accountType,
-                          company,
-                          designation,
-                          message,
-                          date: new Date().toISOString().split("T")[0]
-                        };
-
-                        syncPendingRegistrations([...pendingRegistrations, newRequest]);
-                        import('./lib/firebase').then(({ saveAccessRequest }) => { saveAccessRequest(newRequest); });
-                        form.reset();
-                        setRegSuccess(`Access request submitted successfully! Your profile has been queued for review.`);
-                      } catch (err: any) {
-                        console.error("Firebase registration failed", err);
-                        
-                        if (err.code === 'auth/email-already-in-use' || err.message.includes('email-already-in-use')) {
-                          // Submit access request anyway if the email is already in the system
                           const newRequest = {
                             id: `req-${Date.now()}`,
                             name,
                             email,
                             phone,
+                            accountType,
                             company,
                             designation,
                             message,
                             date: new Date().toISOString().split("T")[0]
                           };
-                          syncPendingRegistrations([...pendingRegistrations, newRequest]);
-                          import('./lib/firebase').then(({ saveAccessRequest }) => saveAccessRequest(newRequest));
-                          form.reset();
-                          setRegSuccess(`Account exists! Your access request has been submitted. Once approved, you can log in with your existing password.`);
-                        } else {
-                          setRegError("Failed to register account with Firebase: " + err.message);
-                        }
-                      }
-                    }}
-                    className="space-y-2.5"
-                  >
-                    {regError && (
-                      <div className="bg-rose-500/10 border border-rose-500/20 text-rose-500 text-[11px] px-3 py-2 rounded-xl text-center font-medium">
-                        {regError}
-                      </div>
-                    )}
-                    {regSuccess && (
-                      <div className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 text-[11px] px-3 py-2 rounded-xl text-center font-medium">
-                        {regSuccess}
-                      </div>
-                    )}
-                    <div>
-                      <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Full Name</label>
-                      <input
-                        name="regName"
-                        type="text"
-                        placeholder="Ananya Iyer"
-                        required
-                        autoCapitalize="words" className="w-full bg-white border border-indigo-100 rounded-xl px-3 py-1.5 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-600 capitalize"
-                      />
-                    </div>
 
-                                        <div className="grid grid-cols-2 gap-2">
+                          syncPendingRegistrations([...pendingRegistrations, newRequest]);
+                          import('./lib/firebase').then(({ saveAccessRequest }) => { saveAccessRequest(newRequest); });
+                          form.reset();
+                          setRegSuccess(`Access request submitted successfully! Your profile has been queued for review.`);
+                        } catch (err: any) {
+                          console.error("Firebase registration failed", err);
+
+                          if (err.code === 'auth/email-already-in-use' || err.message.includes('email-already-in-use')) {
+                            // Submit access request anyway if the email is already in the system
+                            const newRequest = {
+                              id: `req-${Date.now()}`,
+                              name,
+                              email,
+                              phone,
+                              company,
+                              designation,
+                              message,
+                              date: new Date().toISOString().split("T")[0]
+                            };
+                            syncPendingRegistrations([...pendingRegistrations, newRequest]);
+                            import('./lib/firebase').then(({ saveAccessRequest }) => saveAccessRequest(newRequest));
+                            form.reset();
+                            setRegSuccess(`Account exists! Your access request has been submitted. Once approved, you can log in with your existing password.`);
+                          } else {
+                            setRegError("Failed to register account with Firebase: " + err.message);
+                          }
+                        }
+                      }}
+                      className="space-y-3"
+                    >
+                      {regError && (
+                        <div className="bg-red-50 border border-red-100 text-red-600 text-xs px-3 py-2 rounded-lg text-center font-medium">
+                          {regError}
+                        </div>
+                      )}
+                      {regSuccess && (
+                        <div className="bg-emerald-50 border border-emerald-100 text-emerald-700 text-xs px-3 py-2 rounded-lg text-center font-medium">
+                          {regSuccess}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">Full Name</label>
+                          <input
+                            name="regName"
+                            type="text"
+                            placeholder="Ananya Iyer"
+                            required
+                            autoCapitalize="words"
+                            className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#097BFC] focus:ring-1 focus:ring-[#097BFC] capitalize"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">Phone Number</label>
+                          <input
+                            name="regPhone"
+                            type="text"
+                            placeholder="+91 98765 43210"
+                            autoCapitalize="words"
+                            className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#097BFC] focus:ring-1 focus:ring-[#097BFC] capitalize"
+                          />
+                        </div>
+                      </div>
+
                       <div>
-                        <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Corporate Email</label>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">Corporate Email</label>
                         <input
                           name="regEmail"
                           type="email"
                           placeholder="ananya@company.com"
                           required
-                          className="w-full bg-white border border-indigo-100 rounded-xl px-3 py-1.5 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-600"
+                          className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#097BFC] focus:ring-1 focus:ring-[#097BFC]"
                         />
                       </div>
+
                       <div>
-                        <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Phone Number</label>
-                        <input
-                          name="regPhone"
-                          type="text"
-                          placeholder="+1 234 567 8900"
-                          autoCapitalize="words" className="w-full bg-white border border-indigo-100 rounded-xl px-3 py-1.5 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-600 capitalize"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Company / Consultancy Name</label>
-                        <input
-                          name="regCompany"
-                          type="text"
-                          placeholder="Your Company"
-                          required
-                          autoCapitalize="words" className="w-full bg-white border border-indigo-100 rounded-xl px-3 py-1.5 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-600 capitalize"
-                        />
-                      </div>
-                      <div className="col-span-2">
-                        <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Account Type</label>
-                        <p className="text-[10px] text-slate-500 font-semibold mb-1">Are you hiring for yourself (Company) or hiring for someone else (Consultancy)?</p>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">Account Type</label>
+                        <p className="text-[11px] text-slate-500 mb-1.5">Are you hiring for yourself (Company) or hiring for someone else (Consultancy)?</p>
                         <select
                           name="regAccountType"
                           defaultValue="company"
                           required
-                          className="w-full bg-white border border-indigo-100 rounded-xl px-3 py-1.5 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-600"
+                          className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:outline-none focus:border-[#097BFC] focus:ring-1 focus:ring-[#097BFC]"
                         >
                           <option value="company">Company (Hiring for yourself)</option>
                           <option value="consultancy">Consultancy (Hiring for someone else)</option>
                         </select>
                       </div>
-                      <div>
-                        <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Your Role</label>
-                        <input
-                          name="regRole"
-                          type="text"
-                          placeholder="UX Sourcer"
-                          required
-                          autoCapitalize="words" className="w-full bg-white border border-indigo-100 rounded-xl px-3 py-1.5 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-600 capitalize"
-                        />
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">Company / Consultancy</label>
+                          <input
+                            name="regCompany"
+                            type="text"
+                            placeholder="Your Company"
+                            required
+                            autoCapitalize="words"
+                            className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#097BFC] focus:ring-1 focus:ring-[#097BFC] capitalize"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">Your Role</label>
+                          <input
+                            name="regRole"
+                            type="text"
+                            placeholder="Talent Acquisition"
+                            required
+                            autoCapitalize="words"
+                            className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#097BFC] focus:ring-1 focus:ring-[#097BFC] capitalize"
+                          />
+                        </div>
                       </div>
+
                       <div>
-                        <label className="block text-[10px] font-black text-indigo-900/50 uppercase tracking-wider mb-0.5">Password</label>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">Create Password</label>
                         <div className="relative">
-                        <input
-                          name="regPassword"
-                          type={showRegPassword ? "text" : "password"}
-                          placeholder={showRegPassword ? "Enter password" : "••••••••"}
-                          required
-                          className="w-full bg-white border border-indigo-100 rounded-xl px-3 py-1.5 pr-10 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-600"
-                        />
-                        <button type="button" onClick={() => setShowRegPassword(!showRegPassword)} className="absolute right-2 top-2 text-indigo-900/40 hover:text-indigo-900/60">
-                          {showRegPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                        </button>
+                          <input
+                            name="regPassword"
+                            type={showRegPassword ? "text" : "password"}
+                            placeholder={showRegPassword ? "Enter password" : "••••••••"}
+                            required
+                            className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#097BFC] focus:ring-1 focus:ring-[#097BFC]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowRegPassword(!showRegPassword)}
+                            className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                          >
+                            {showRegPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
                       </div>
+
+                      <button
+                        type="submit"
+                        className="w-full bg-[#097BFC] hover:bg-[#0258EC] text-white font-semibold text-sm rounded-lg py-2.5 transition-colors focus:outline-none flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        Request Recruiter Access <Send className="w-3.5 h-3.5" />
+                      </button>
+                    </form>
+                        </div>
                       </div>
                     </div>
-
-                    
-
-                    <button
-                      type="submit"
-                      className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl py-2.5 transition-colors focus:outline-none flex items-center justify-center gap-1.5"
-                    >
-                      Submit Access Registration <Send className="w-3 h-3" />
-                    </button>
-                  </form>
+                  )}
                 </div>
               </div>
             </main>
           )
         ) : (
-          <main className="flex-1 p-1.5 sm:p-4 md:p-8 max-w-7xl mx-auto w-full overflow-x-hidden space-y-2.5 sm:space-y-6">
-            {/* ACTIVE SIMULATION BAR */}
-            <div className="bg-white rounded-2xl md:rounded-3xl border border-slate-200 p-2.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 shadow-sm animate-fade-in">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                  isAdminMode ? "bg-slate-900 border border-slate-900 text-white" : "bg-emerald-800 border border-emerald-900 text-white"
-                }`}>
-                  {isAdminMode ? (
-                    <Shield className="w-4 h-4" />
-                  ) : (
-                    <Lock className="w-4 h-4" />
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <h4 className="text-xs font-extrabold text-slate-900 flex flex-wrap items-center gap-1.5 leading-tight">
-                    <span className="truncate">
-                      {isAdminMode
-                        ? "Founder Admin Portal Session"
-                        : ((loggedInRecruiter as any)?.accountType === "consultancy" ? "Spred One" : (recruiter.company || "Spred One"))}
-                    </span>
-                    <span className={`text-[8px] font-black px-1.5 py-0.5 rounded uppercase tracking-wider shrink-0 whitespace-nowrap ${
-                      isAdminMode ? "bg-slate-900 text-white border border-slate-900" : "bg-emerald-800 text-white border border-emerald-900"
-                    }`}>
-                      {isAdminMode ? "Master Access" : "Recruiter Session"}
-                    </span>
-                  </h4>
-                  <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider mt-0.5 truncate">
-                    Login as <span className="text-indigo-600 font-black">{formatTitleCase(recruiter.name)}</span>
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
-                {/* Notifications Bell Button */}
-                <button
-                  onClick={() => setIsNotificationsOpen(true)}
-                  className="bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs rounded-xl px-2.5 py-1.5 sm:px-3 sm:py-2 border border-slate-200 transition-all focus:outline-none flex items-center gap-1.5 shadow-2xs relative cursor-pointer"
-                  title="Job Response Notifications & Response Time"
-                >
-                  <Bell className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-700" />
-                  <span className="text-[10px] sm:text-[11px] font-extrabold">Today&apos;s Responses</span>
-                  {(isAdminMode ? candidates : visibleCandidates).filter(c => !readNotificationIds.includes(c.id)).length > 0 && (
-                    <span className="bg-rose-500 text-white text-[9px] font-black min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center border border-white animate-pulse">
-                      {(isAdminMode ? candidates : visibleCandidates).filter(c => !readNotificationIds.includes(c.id)).length}
-                    </span>
-                  )}
-                </button>
-
-                {!isAdminMode && (
-                  <button
-                    onClick={() => {
-                      localStorage.removeItem("recruit_crm_logged_in_recruiter_id_v2");
-                      setLoggedInRecruiterId(null);
-                    }}
-                    className="bg-white hover:bg-rose-50 text-rose-600 font-bold text-[10px] rounded-xl px-2.5 py-1.5 border border-rose-100 transition-colors focus:outline-none flex items-center gap-1"
-                    title="Log Out of current session"
-                  >
-                    <LogOut className="w-3 h-3" /> Sign Out Portal
-                  </button>
+          <main className="flex-1 min-w-0 p-3 sm:p-5 lg:p-6 xl:p-8 w-full overflow-x-hidden lg:h-screen lg:overflow-y-auto space-y-4 sm:space-y-5">
+            {/* TODAY'S RESPONSES TOP ACTION BAR */}
+            <div className="flex items-center justify-end gap-2">
+              <button
+                onClick={() => setIsNotificationsOpen(true)}
+                className="bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs rounded-xl px-3 py-2 border border-slate-200 transition-all focus:outline-none flex items-center gap-1.5 shadow-2xs relative cursor-pointer whitespace-nowrap"
+                title="Job Response Notifications & Response Time"
+              >
+                <Bell className="w-4 h-4 text-slate-700" />
+                <span className="text-[11px] font-extrabold">Today&apos;s Responses</span>
+                {(isAdminMode ? candidates : visibleCandidates).filter(c => !readNotificationIds.includes(c.id)).length > 0 && (
+                  <span className="bg-[#097BFC] text-white text-[9px] font-black min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center border border-white animate-pulse">
+                    {(isAdminMode ? candidates : visibleCandidates).filter(c => !readNotificationIds.includes(c.id)).length}
+                  </span>
                 )}
-              </div>
+              </button>
             </div>
 
             <>
@@ -2961,6 +3307,11 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                   jobs={isAdminMode ? jobs : jobs.filter(j => isJobOwnedByRecruiter(j, recruiter))}
                   candidates={candidates}
                   isAdminMode={isAdminMode}
+                  hasUploadedLogo={hasUploadedRecruiterLogo}
+                  onRequireLogoUpload={() => {
+                    setLogoModalReason("publish_blocked");
+                    setShowMandatoryLogoModal(true);
+                  }}
                   onAddJob={handleAddJob}
                   onUpdateJobs={syncJobs}
                   onDeleteJobs={handleDeleteJobs}
@@ -3106,6 +3457,18 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                     >
                       <span>🏢 Startup Communities</span>
                     </button>
+                    <button
+                      onClick={() => setFounderSubTab("discover-startups")}
+                      className={`p-3 rounded-xl border font-bold transition-all cursor-pointer text-left flex items-center gap-2 ${founderSubTab === "discover-startups" ? "bg-[#097BFC] border-[#097BFC] text-white shadow-sm" : "bg-white border-slate-200 text-slate-600 hover:border-[#097BFC]/40 hover:text-slate-900"}`}
+                    >
+                      <span>✨ Discover Startups</span>
+                    </button>
+                    <button
+                      onClick={() => setFounderSubTab("app-logs")}
+                      className={`p-3 rounded-xl border font-bold transition-all cursor-pointer text-left flex items-center gap-2 ${founderSubTab === "app-logs" ? "bg-[#097BFC] border-[#097BFC] text-white shadow-sm" : "bg-white border-slate-200 text-slate-600 hover:border-[#097BFC]/40 hover:text-slate-900"}`}
+                    >
+                      <span>📜 System &amp; App Logs</span>
+                    </button>
                   </div>
 
                   {founderSubTab === "directory" ? (
@@ -3198,19 +3561,78 @@ ${adminCompanyName || "Your Company Admin"} Network`);
 
                       {/* Team Directory Board */}
                       <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
-                        <div className="border-b border-slate-100 p-5 bg-slate-50/50 flex items-center justify-between">
-                          <div>
+                        <div className="border-b border-slate-100 p-5 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="min-w-0">
                             <h3 className="font-extrabold text-slate-900 text-sm flex items-center gap-1.5">
-                              <Users className="w-4.5 h-4.5 text-indigo-600" /> Active Recruiter Directory & Access Control ({teamRecruiters.length})
+                              <Users className="w-4.5 h-4.5 text-[#097BFC] shrink-0" /> Active Recruiter Directory &amp; Access Control ({teamRecruiters.length})
                             </h3>
-                            <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">
+                            <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider mt-0.5">
                               Suspend accounts, toggle isolated database views, and distribute portal workspace credentials
                             </p>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+                            {recruiterSearchOpen ? (
+                              <div className="flex items-center bg-white border border-[#097BFC]/40 rounded-xl px-2.5 py-1.5 shadow-2xs w-64 sm:w-72 transition-all animate-in fade-in duration-150">
+                                <Search className="w-3.5 h-3.5 text-[#097BFC] shrink-0 mr-2" />
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={recruiterSearchQuery}
+                                  onChange={(e) => setRecruiterSearchQuery(e.target.value)}
+                                  placeholder="Search name, phone, or email..."
+                                  className="flex-1 min-w-0 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:outline-none bg-transparent"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRecruiterSearchQuery("");
+                                    setRecruiterSearchOpen(false);
+                                  }}
+                                  className="ml-1.5 p-0.5 text-slate-400 hover:text-slate-700 rounded cursor-pointer shrink-0"
+                                  title="Close Search"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setRecruiterSearchOpen(true)}
+                                className="w-9 h-9 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-[#097BFC] flex items-center justify-center shadow-2xs transition-colors cursor-pointer"
+                                title="Search recruiter by name, phone, or email"
+                              >
+                                <Search className="w-4 h-4" />
+                              </button>
+                            )}
                           </div>
                         </div>
 
                         <div className="divide-y divide-slate-100">
-                          {teamRecruiters.map((r) => {
+                          {(() => {
+                            const q = recruiterSearchQuery.trim().toLowerCase();
+                            const qDigits = q.replace(/\D/g, "");
+                            const filteredRecruiters = q
+                              ? teamRecruiters.filter((r) => {
+                                  const nameMatch = (r.name || "").toLowerCase().includes(q);
+                                  const emailMatch = (r.email || "").toLowerCase().includes(q);
+                                  const phoneStr = String((r as any).phone || "");
+                                  const phoneMatch =
+                                    phoneStr.toLowerCase().includes(q) ||
+                                    (qDigits.length > 0 && phoneStr.replace(/\D/g, "").includes(qDigits));
+                                  return nameMatch || emailMatch || phoneMatch;
+                                })
+                              : teamRecruiters;
+
+                            if (filteredRecruiters.length === 0) {
+                              return (
+                                <div className="p-8 text-center text-xs text-slate-400 font-semibold">
+                                  No recruiters found matching &ldquo;{recruiterSearchQuery}&rdquo;.
+                                </div>
+                              );
+                            }
+
+                            return filteredRecruiters.map((r) => {
                             return (
                               <div
                                 key={r.id}
@@ -3366,7 +3788,8 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                                 </div>
                               </div>
                             );
-                          })}
+                          });
+                          })()}
                         </div>
                       </div>
                     </>
@@ -3378,8 +3801,15 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                     <CommunityFeedManager />
                   ) : founderSubTab === "startup-feed" ? (
                     <StartupFeedManager />
+                  ) : founderSubTab === "discover-startups" ? (
+                    <DiscoverStartupsManager />
+                  ) : founderSubTab === "app-logs" ? (
+                    <AppLogsManager />
                   ) : (
-                    <StartupCommunityManager />
+                    <StartupCommunityManager
+                      highlightedCommunityId={highlightedCommunityId}
+                      forgotPasscodeFeedbacks={forgotPasscodeFeedbacks}
+                    />
                   )}
                 </div>
               )}
@@ -3423,7 +3853,7 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                   isAdminMode={isAdminMode}
                   recruiter={recruiter}
                   teamRecruiters={teamRecruiters}
-                  feedbacks={recruiterFeedbacks}
+                  feedbacks={isAdminMode ? [...forgotPasscodeFeedbacks, ...recruiterFeedbacks] : recruiterFeedbacks}
                   onSaveFeedbacks={handleSaveFeedbacks}
                   onOpenRecruiterDetails={(targetRecId) => {
                     setHighlightedRecruiterId(targetRecId);
@@ -3434,12 +3864,84 @@ ${adminCompanyName || "Your Company Admin"} Network`);
                       if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
                     }, 150);
                   }}
+                  onOpenStartupCommunities={(communityId) => {
+                    if (communityId) setHighlightedCommunityId(communityId);
+                    setFounderSubTab("startup-communities");
+                    handleNavigatePath("/admin/founder-console");
+                    if (communityId) {
+                      setTimeout(() => {
+                        const el = document.getElementById(`startup-comm-${communityId}`);
+                        if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+                      }, 200);
+                    }
+                  }}
                 />
               )}
             </>
           </main>
         )}
       </div>
+
+      {/* MANDATORY COMPANY LOGO UPLOAD MODAL (Recruiters Only) */}
+      {showMandatoryLogoModal && !isAdminMode && !hasUploadedRecruiterLogo && (
+        <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-2xl overflow-hidden animate-in fade-in zoom-in duration-200">
+            <div className="p-6 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                    <AlertCircle className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      {logoModalReason === "publish_blocked"
+                        ? "Upload Your Company Logo First"
+                        : "Company Logo Required (Mandatory)"}
+                    </h3>
+                    <p className="text-[11px] font-semibold text-rose-600 mt-0.5">
+                      Required before publishing jobs
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowMandatoryLogoModal(false)}
+                  className="text-slate-400 hover:text-slate-700 p-1 rounded-lg cursor-pointer"
+                  title="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {logoModalReason === "publish_blocked"
+                  ? "Your job cannot be published until you upload your company logo in Configuration. Please upload your logo first so candidates see your verified brand on the Apply Form."
+                  : "Uploading your company logo in Configuration is mandatory. Without your uploaded logo, new jobs will not be published."}
+              </p>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowMandatoryLogoModal(false)}
+                  className="px-3.5 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl border border-slate-200 transition-colors cursor-pointer"
+                >
+                  Remind Me Later
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMandatoryLogoModal(false);
+                    handleNavigatePath("/recruiter/configuration");
+                  }}
+                  className="px-4 py-2 text-xs font-bold bg-[#097BFC] hover:bg-[#0258EC] text-white rounded-xl shadow-xs transition-colors cursor-pointer"
+                >
+                  Upload Logo Now
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* FOUNDER SECURITY AUDIT GATE MODAL */}
       {auditedRecruiter && (

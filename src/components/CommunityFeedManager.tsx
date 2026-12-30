@@ -174,51 +174,51 @@ export default function CommunityFeedManager() {
   return (
     <div className="space-y-6">
       {/* Metrics Banner */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-        <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs flex items-center gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600">
-            <MessageSquare className="w-6 h-6" />
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200/80 shadow-xs flex items-center gap-3.5 min-w-0">
+          <div className="w-11 h-11 rounded-2xl bg-[#097BFC]/10 border border-[#097BFC]/20 flex items-center justify-center text-[#097BFC] shrink-0">
+            <MessageSquare className="w-5 h-5" />
           </div>
-          <div>
-            <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">Total Community Posts</span>
+          <div className="min-w-0">
+            <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block truncate">Total Community Posts</span>
             <span className="text-2xl font-black text-slate-900">{posts.length}</span>
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs flex items-center gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-violet-50 border border-violet-100 flex items-center justify-center text-violet-600">
-            <MessageCircle className="w-6 h-6" />
+        <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200/80 shadow-xs flex items-center gap-3.5 min-w-0">
+          <div className="w-11 h-11 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-700 shrink-0">
+            <MessageCircle className="w-5 h-5" />
           </div>
-          <div>
-            <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">Total Answers / Responses</span>
-            <span className="text-2xl font-black text-violet-700">{totalAnswers}</span>
+          <div className="min-w-0">
+            <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block truncate">Total Answers</span>
+            <span className="text-2xl font-black text-slate-900">{totalAnswers}</span>
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs flex items-center gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600">
-            <CheckCircle2 className="w-6 h-6" />
+        <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200/80 shadow-xs flex items-center gap-3.5 min-w-0">
+          <div className="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600 shrink-0">
+            <CheckCircle2 className="w-5 h-5" />
           </div>
-          <div>
-            <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">Active Discussions</span>
+          <div className="min-w-0">
+            <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block truncate">Active Discussions</span>
             <span className="text-2xl font-black text-emerald-700">{publishedCount}</span>
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs flex items-center gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-100 flex items-center justify-center text-amber-600">
-            <FileText className="w-6 h-6" />
+        <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200/80 shadow-xs flex items-center gap-3.5 min-w-0">
+          <div className="w-11 h-11 rounded-2xl bg-amber-50 border border-amber-100 flex items-center justify-center text-amber-600 shrink-0">
+            <FileText className="w-5 h-5" />
           </div>
-          <div>
-            <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">Drafted / Hidden</span>
+          <div className="min-w-0">
+            <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block truncate">Drafted / Hidden</span>
             <span className="text-2xl font-black text-amber-600">{draftCount}</span>
           </div>
         </div>
       </div>
 
       {/* Header & Controls */}
-      <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
+      <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="min-w-0">
           <h3 className="text-base font-black text-slate-900 tracking-tight flex items-center gap-2">
             <span>💬 Spread One Community Feed Moderation</span>
             <span className="bg-indigo-50 text-indigo-700 text-xs px-2.5 py-0.5 rounded-full font-bold">Admin Access</span>

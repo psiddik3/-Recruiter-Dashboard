@@ -383,20 +383,20 @@ export default function TalentPoolView({
   return (
     <div className="space-y-6 relative pb-20">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-200 pb-5 gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between border-b border-slate-200 pb-5 gap-4">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 flex items-center gap-2">
             {isCentralPoolView ? (
               <>
-                <Globe className="w-6 h-6 text-emerald-600" /> Central Pool Database
+                <Globe className="w-6 h-6 text-emerald-600 shrink-0" /> <span>Central Pool Database</span>
               </>
             ) : (
               <>
-                <Users className="w-6 h-6 text-indigo-600" /> Talent Pool Workspace
+                <Users className="w-6 h-6 text-[#097BFC] shrink-0" /> <span>Talent Pool Workspace</span>
               </>
             )}
           </h1>
-          <p className="text-sm text-slate-500">
+          <p className="text-xs sm:text-sm text-slate-500 mt-1 leading-relaxed">
             {isCentralPoolView 
               ? `Master central database containing all ${candidates.length} company candidate records across all job postings.`
               : "Search, filter, shortlist, and evaluate candidate profiles globally across all active company job requirements."}
@@ -404,18 +404,18 @@ export default function TalentPoolView({
         </div>
 
         {/* Header Action Buttons & Badge Count */}
-        <div className="flex items-center gap-3 flex-wrap">
+        <div className="flex items-center gap-3 flex-wrap shrink-0">
           <button
             onClick={() => setShowCsvModal(true)}
-            className="bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-xs px-4 py-2.5 rounded-2xl shadow-sm transition-colors flex items-center gap-2 cursor-pointer"
+            className="bg-[#097BFC] hover:bg-[#0258EC] text-white font-extrabold text-xs px-4 py-2.5 rounded-2xl shadow-sm transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
           >
-            <Download className="w-4 h-4" /> Download Candidates Report & Resumes
+            <Download className="w-4 h-4 shrink-0" /> Download Candidates Report & Resumes
           </button>
         </div>
       </div>
 
       {/* Number Count Summary Cards & Pool Breakdown */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         {/* Card 1: Total Count */}
         <div className={`p-4 rounded-2xl border shadow-2xs ${
           isCentralPoolView ? "bg-emerald-50/50 border-emerald-100" : "bg-indigo-50/50 border-indigo-100"
